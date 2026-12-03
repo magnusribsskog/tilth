@@ -2,6 +2,22 @@
 
 **Long Codex sessions that keep going when the context window fills, and keep what happened.**
 
+> **Experimental.** An outside review of 0.1.0 found problems that are not fixed yet. Until
+> they are, don't leave Tilth running unattended, and don't use it where the agent reads text
+> you don't trust.
+>
+> - **Notes are shared between projects.** The agent's notes are kept in one place for the
+>   whole machine, so notes from one project can be carried into another. Use Tilth for one
+>   project at a time, and delete `carry.md` and `live.md` in `~/.tilth/state` before you
+>   start on the next.
+> - **Carried text gets too much authority.** The agent's notes and the first words of old
+>   messages reach the new window as developer messages. Text the agent copied from somewhere
+>   else can be taken for instructions.
+> - **The check of a new window is not locked down.** It does not force a read-only sandbox
+>   or repeat the session's own safety settings.
+> - **Requests for a crossing are trusted too much.** They sit in a folder the agent can write
+>   to, and Tilth acts on them outside the agent's sandbox.
+
 A coding agent can only see so much text at once: its context window. One that
 works for hours fills it many times. Codex then summarises the conversation and
 starts again from the summary. You can't read that summary before it replaces
