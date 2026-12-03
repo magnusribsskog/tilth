@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tilth"
+dynamic = ["version"]
+description = "Keeps long OpenAI Codex sessions going: when the context window is full, it moves the work to a new one by fixed rules."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "openai>=1.66.0",     # models.py: client.responses (added in 1.66.0; 1.65.5 has none)
+    "websockets>=11.0",   # loam/inplace.py: websockets.sync.client.unix_connect (10.4 has no sync client)
+]
+
+[project.scripts]
+tilth = "tilth.cli:entry"
+
+[tool.setuptools.dynamic]
+version = { attr = "tilth.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"tilth.memory" = ["*.el"]

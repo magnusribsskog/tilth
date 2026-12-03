@@ -1,0 +1,3 @@
+# The suite's own tilth config: empty, so every test runs on tilth's defaults and
+# never on this machine's install (tests/suite_config.py). A test that needs a
+# setting declares it in its own fixture.
