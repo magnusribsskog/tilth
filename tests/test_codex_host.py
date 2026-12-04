@@ -119,7 +119,7 @@ class Table(Tmp):
         # history, not support.
         from tilth import codex_host as H
         self.assertFalse(hasattr(H, "TESTED"))
-        self.assertEqual(H.SUPPORT["crossing"]["versions"], ("0.169.0", "0.170.0", "0.173.0"))
+        self.assertEqual(H.SUPPORT["crossing"]["versions"], ("0.169.0", "0.170.0", "0.173.0", "0.174.0"))
         self.assertEqual({op: s["enforced"] for op, s in H.SUPPORT.items()},
                          {"crossing": False})
         self.assertFalse(any("0.157.1" in op["versions"] for op in H.SUPPORT.values()))
@@ -160,6 +160,15 @@ class Freshness(Tmp):
         self.assertEqual(f["state"], "BEHIND")
         self.assertEqual(f["behind"], 19)
         self.assertEqual(f["latest"], "0.169.0")
+
+    def test_no_notice_where_the_latest_version_can_never_be_known(self):
+        from unittest import mock
+        from tilth import codex_host as H
+        with mock.patch.object(H, "read_cache", lambda p: None):
+            said = {c: H._freshness_part({"version": "0.169.0", "channel": c}, None, time.time()) for c in ("npm", None, "brew", "standalone")}
+        self.assertIn("can't tell", said["npm"])
+        self.assertIn("can't tell", said[None])
+        self.assertEqual((said["brew"], said["standalone"]), (None, None))
 
     def test_current_is_said_only_from_a_fresh_successful_lookup(self):
         from tilth import codex_host as H

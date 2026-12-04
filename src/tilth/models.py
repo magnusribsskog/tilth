@@ -70,6 +70,9 @@ class ModelError(RuntimeError):
         return self.kind == "config"
 
 
+RETRIES = {"writer": 2, "auditor": 0}                        # of the openai provider, unless set
+
+
 def validate(role: str, s: dict) -> dict:
     """One role's settings, checked."""
     if role not in ROLES:
@@ -92,11 +95,13 @@ def validate(role: str, s: dict) -> dict:
     if tier and tier not in TIERS.get(p, ()):
         raise bad(f"tier {tier!r} is not supported by {p}"
                   + (f" (allowed: {', '.join(sorted(TIERS[p]))})" if p in TIERS else "; only codex-cli takes a tier"))
-    t, r = s.get("timeout"), s.get("retries", 0)
+    t, r = s.get("timeout"), s.get("retries", 0)                # a default is openai's alone: RETRIES
     if isinstance(t, bool) or not isinstance(t, (int, float)) or t <= 0:
         raise bad("timeout must be a positive number of seconds")
     if isinstance(r, bool) or not isinstance(r, int) or r < 0:
         raise bad("retries must be a whole number, 0 or more (retries are to the same provider, never another)")
+    if r and p != "openai":
+        raise bad(f"{p} can't retry: remove `retries`")
     s.setdefault("effort", "")
     return s
 
@@ -135,7 +140,7 @@ def _dispatch(role: str, settings: dict, system: str, input: str) -> Result:
 
 def _openai(role, s, system, input) -> Result:
     from openai import OpenAI, APITimeoutError, AuthenticationError, PermissionDeniedError, OpenAIError
-    client = OpenAI(api_key=key_value(role, s), timeout=s["timeout"], max_retries=s.get("retries", 0))
+    client = OpenAI(api_key=key_value(role, s), timeout=s["timeout"], max_retries=s.get("retries", RETRIES[role]))
     try:
         r = client.responses.create(model=s["model"], reasoning={"effort": s["effort"]},
                                     instructions=system, input=input)

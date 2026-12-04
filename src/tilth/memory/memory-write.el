@@ -168,7 +168,7 @@ the same gate as its body rather than requiring a direct edit to memory.org."
               (next (save-excursion (outline-next-heading) (point)))
               (rel-start (save-excursion
                            (goto-char body-start)
-                           (if (re-search-forward "^[[:space:]]*Relations:" next t)
+                           (if (re-search-forward "^[[:space:]]*Relations:[[:space:]]*$" next t)  ; as memory--split-relations shows it
                                (line-beginning-position)
                              next))))
          (delete-region body-start rel-start)

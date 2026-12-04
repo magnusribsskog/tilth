@@ -32,7 +32,11 @@ this file's own package on PYTHONPATH. A failure is an error, never a path."
           (error "tilth-conf %s failed (%s): %s" key status (string-trim (buffer-string))))
         (string-trim (buffer-string))))))
 
-(defvar memory-org-file (expand-file-name (tilth-conf "paths.memory_org"))
+(defvar memory-org-file
+  (let ((file (tilth-conf "paths.memory_org")))
+    (when (string-empty-p file)
+      (error "There is no memory file: paths.memory_org is empty in tilth.toml"))
+    (expand-file-name file))
   "Path to the memory.org export. Generated fresh at session start.")
 
 
@@ -98,7 +102,7 @@ Matches lines of the form: - [N] Title (type...) under a Relations: heading."
   (let (rels in-relations)
     (dolist (line (split-string body "\n"))
       (cond
-       ((string-match-p "^[[:space:]]*Relations:" line)
+       ((string-match-p "^[[:space:]]*Relations:[[:space:]]*$" line)
         (setq in-relations t))
        ((and in-relations
              (string-match "^[[:space:]]*-[[:space:]]*\\[\\([0-9]+\\)\\][^(]*(\\([a-zA-Z_]+\\)" line))

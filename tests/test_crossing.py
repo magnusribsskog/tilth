@@ -11,9 +11,10 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import suite_config  # noqa: F401  (before tilth: the suite never reads this machine's config)
-from test_inplace import THREAD, SEGMENT, write_rollout
+from test_inplace import THREAD, SEGMENT, event, message, write_rollout
 from test_loam2 import turn
 
 HERE = Path(__file__).resolve().parent
@@ -82,11 +83,55 @@ class Crossing(unittest.TestCase):
         out, _ = self.snap(as_of=self.t0 + 59)
         time.sleep(2)                               # past the minute boundary on the wall clock
         d1 = self.build(out)
-        head = self.window(out)[0]["content"][0]["text"]
-        self.assertIn("## Your carry note\n", head); self.assertNotIn("min old)\n", head.split("## live.md")[0])   # no age on the carry note
-        self.assertIn("nonce a1b2c3d4e5f6", head)
+        header, notes, *_ = self.window(out)
+        self.assertEqual(header["role"], "developer")
+        self.assertIn("nonce a1b2c3d4e5f6", header["content"][0]["text"])
+        self.assertNotIn("live state", header["content"][0]["text"])
+        self.assertEqual(notes["role"], "assistant")
+        self.assertEqual(notes["content"][0]["type"], "output_text")
+        text = notes["content"][0]["text"]
+        self.assertIn("## Your carry note\n", text)
+        self.assertNotIn("min old)\n", text.split("## live.md")[0])
         self.assertEqual(self.build(out), d1)
         self.assertEqual(hashlib.sha256((out / "package.json").read_bytes()).hexdigest(), d1)
+
+    def test_marker_replies_survive_two_crossings_in_each_mode(self):
+        from tilth.loam import rotate as lr
+
+        config = self.root / "tilth.toml"
+        original_config = config.read_text()
+        replies = [marker + " is what I found." for marker in
+                   (lr.FENCE + " · m-ghost9 · 2026 · 2 exchanges⟧", lr.POINTER,
+                    lr.SHELF, lr.STUB_MARK, lr.NOTES)]
+        for mode in ("full", "lite"):
+            with self.subTest(mode=mode):
+                config.write_text(original_config + f'\n[loam]\nmode = "{mode}"\n')
+                rows = [row for i, reply in enumerate(replies)
+                        for row in turn(f"t{i}", f"Ada asks {i}", reply, tools=2)]
+                write_rollout(self.rollout, rows)
+                for generation in range(2):
+                    out, _ = self.snap(f"{mode}-{generation}")
+                    self.build(out)
+                    items = self.window(out)
+                    verdict = json.loads(self.helper(f"print(json.dumps(crossing.audit(Path({str(out)!r}))))"))
+                    self.assertEqual(verdict["result"], "pass", verdict["reasons"])
+                    remembered = [lr.text_of(it.get("content")) for it in items if it["type"] == "message"]
+                    self.assertEqual([text for text in remembered if text in replies], replies)
+                    persisted = [event("response_item", dict(it, id=f"i{i}")) for i, it in enumerate(items)]
+                    write_rollout(self.rollout, persisted + turn("next", "Another question", "Another reply"))
+
+    def test_identical_reply_is_not_a_generated_item(self):
+        from tilth.loam import rotate as lr
+
+        notes = lr.carried_data(lr.NOTES + "\nMy handoff")
+        same_words = message("assistant", lr.text_of(notes["content"]))
+        header = lr.with_provenance("=== loam === nonce abc · test", [notes, same_words])
+        items = json.loads(json.dumps([header, notes, same_words]))
+        restored = lr.restore_provenance(items)
+        self.assertEqual([lr.is_agent(it) for it in restored], [False, False, True])
+        self.assertEqual(lr.lite_body(restored), [same_words])
+        # An incomplete replacement history can't reassign the generated item's slot.
+        self.assertEqual(lr.lite_body(lr.restore_provenance([header, same_words])), [same_words])
 
     def test_live_state_gone_build_unchanged(self):
         out, _ = self.snap()
@@ -212,7 +257,7 @@ print(len(keys))""")
         self.assertEqual([k for k, _ in sel["pointers"]], sel["aged"])        # in order, oldest first
         self.assertEqual(set(meta["verified"]), set(sel["aged"]))       # every receipt read back
         w = self.window(out)
-        ptr = [it for it in w if it.get("role") == "developer" and it["content"][0]["text"].startswith(crossing.POINTER)]
+        ptr = [it for it in w if it.get("role") == "assistant" and it["content"][0]["text"].startswith(crossing.POINTER)]
         self.assertEqual(len(ptr), 1)
         for k in sel["aged"]:
             self.assertIn(f"- {k} · ", ptr[0]["content"][0]["text"])   # full keys
@@ -266,6 +311,34 @@ print(len(keys))""")
                                      lr.POINTER)
         self.assertTrue(lr.is_memory(item))         # plan() drops is_memory items from what it carries
 
+    def test_a_failing_writer_is_not_asked_at_every_turn(self):
+        self.ripen("true")
+        self.long_history()
+        tried = self.root / "state/words/memory/tried.jsonl"
+
+        def ask(how):
+            return self.helper(f"""
+from tilth.loam import blocks as loam_memory
+def make_block(keys):
+    print('asked')
+    {how}
+loam_memory.make_block = make_block
+print(crossing.ripen(Path({str(self.rollout)!r})))
+""")
+        bad = "return {'rejected': 'validation failed twice'}"
+        self.assertEqual([ask(bad).count("asked") for _ in range(3)], [1, 1, 0])       # an answer it can't use: twice, ever
+        for silent in ("raise OSError('no network')", "return {'rejected': 'auditor unavailable', 'no_answer': True}"):
+            tried.unlink()
+            for _ in range(3):                                                         # no answer: once an hour, for as long as it takes
+                self.assertEqual([ask(silent).count("asked") for _ in range(2)], [1, 0], silent)
+                tried.write_text("".join(json.dumps({**json.loads(l), "at": 0}) + "\n" for l in tried.read_text().splitlines()))
+
+    def test_the_ripen_job_never_imports_from_the_project_folder(self):
+        from tilth.loam import crossing
+        with mock.patch.object(crossing.subprocess, "Popen") as p, mock.patch("tilth.config.ripen_enabled", lambda: True):
+            crossing.spawn_ripen(Path("r"))
+        self.assertEqual(p.call_args[0][0][1:3], ["-P", "-m"])
+
     def test_ripen_writes_the_ripe_store_and_runs_alone(self):
         self.ripen("true")
         self.long_history()
@@ -313,7 +386,8 @@ print(r.returncode, round(time.time() - t, 1))""")
         self.long_history()
         out, _ = self.snap()
         self.build(out)
-        items = json.loads((out / "package.json").read_text())
+        from tilth.loam import rotate as lr
+        items = lr.restore_provenance(self.window(out))
         m = crossing.verify_frozen(out)
         b = json.loads((out / "build.json").read_text())
         k = b["selection"]["pointers"][0][0]
@@ -389,7 +463,7 @@ print(r.returncode, round(time.time() - t, 1))""")
                 text = "\n".join([f"{crossing.POINTER} · {len(keys)} older exchange(s), no longer in this window⟧", *fold,
                                   *map(line, visible),
                                   "⟦/loam pointer · to read one: tilth loam recall <key>; to search: tilth loam search <term>⟧"])
-                return {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]}
+                return {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}
 
             def fold(hidden):
                 if not hidden:
@@ -464,7 +538,7 @@ print(r.returncode, round(time.time() - t, 1))""")
                                                    "folded": len(sel["folded"]), "toks": b["report"]["pointers"]["toks"]})
         self.assertLessEqual(b["report"]["pointers"]["toks"], 250)
         ptr = [it["content"][0]["text"] for it in self.window(out)
-               if it.get("role") == "developer" and it["content"][0]["text"].startswith(crossing.POINTER)]
+               if it.get("role") == "assistant" and it["content"][0]["text"].startswith(crossing.POINTER)]
         self.assertEqual(len(ptr), 1)
         self.assertFalse(any(f"- {k} · " in ptr[0] for k in sel["folded"]))
         self.assertTrue(all(f"- {k} · " in ptr[0] for k in sel["visible"]))
@@ -502,10 +576,10 @@ print(r.returncode, round(time.time() - t, 1))""")
         def forged(change_sel, keys=None, text=None):
             b = json.loads(json.dumps(b0))
             change_sel(b["selection"])
-            items = json.loads(json.dumps(items0))
+            items = lr.restore_provenance(json.loads(json.dumps(items0)))
             for it in items:
                 t = it.get("content") and it["content"][0].get("text", "")
-                if it.get("role") == "developer" and t.startswith(crossing.POINTER):
+                if it.get("role") == "assistant" and t.startswith(crossing.POINTER):
                     if keys is not None:                              # a consistent re-render of the forgery
                         it.update(crossing.pointer_layout(keys, rec, crossing.POINTER, 250,
                                                           meta["stores"]["pointers"])["item"])
@@ -862,9 +936,10 @@ print(lr.request(Path({str(self.rollout)!r}), {plan_id!r}))""")
         self.assertTrue(cov["folded"])
         self.assertEqual(cov["folded"] + cov["visible"], ids[:4])
         self.assertEqual([r["block"] for r in v["ledger"]], [ids[4]])
-        dropped = [dict(it, content=[{"type": "input_text", "text": "\n".join(
-                    l for l in txt(it).splitlines() if not l.startswith(f"- {cov['visible'][0]} "))}])
-                   if txt(it).startswith(crossing.SHELF) else it for it in items]
+        from tilth.loam import rotate as lr
+        dropped = [lr.carried_data("\n".join(
+                    line for line in txt(it).splitlines() if not line.startswith(f"- {cov['visible'][0]} ")))
+                   if txt(it).startswith(crossing.SHELF) else it for it in lr.restore_provenance(items)]
         _, _, hold = crossing.ledger(out, v["manifest"], v["digest"], dropped)
         self.assertTrue(any("the shelf accounts for" in h for h in hold), hold)
 
@@ -874,13 +949,14 @@ print(lr.request(Path({str(self.rollout)!r}), {plan_id!r}))""")
         out, _ = self.snap()
         self.build(out)
         items = json.loads((out / "package.json").read_text())
-        dev = lambda text: {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]}
+        from tilth.loam import rotate as lr
+        items = lr.restore_provenance(items)
         m = crossing.verify_frozen(out)
         changed = [it if "m-new002" not in json.dumps(it, ensure_ascii=False)
-                   else dev("⟦loam memory · m-new002 · altered⟧") for it in items]
+                   else lr.carried_data("⟦loam memory · m-new002 · altered⟧") for it in items]
         for case, want in [(changed, "differs from the cache"),
-                           (items + [dev(crossing.PENDING)], "pending memory slot"),
-                           (items + [dev("⟦loam memory · m-ghost9 · x⟧")], "neither gated now nor in the cache")]:
+                           (items + [lr.carried_data(crossing.PENDING)], "pending memory slot"),
+                           (items + [lr.carried_data("⟦loam memory · m-ghost9 · x⟧")], "neither gated now nor in the cache")]:
             _, _, hold = crossing.ledger(out, m, "d", case)
             self.assertTrue(any(want in h for h in hold), (want, hold))
 
@@ -905,6 +981,7 @@ class Fake:
                     sel["folded"] = sel.get("folded", [])[1:]
                     b.write_text(json.dumps(d))
             return {{"thread": {{"id": NEW, "path": str(path)}}}}
+        assert method == "thread/inject_items", method
         rows = [{{"type": "session_meta", "payload": {{"id": NEW}}}},
                 {{"type": "response_item", "payload": {{"type": "message", "role": "developer",
                   "content": [{{"type": "input_text", "text": "codex's own instructions"}}], "id": "x0"}}}}]
@@ -916,7 +993,6 @@ class Fake:
         path.write_text("".join(json.dumps(r) + "\\n" for r in rows))
         return {{}}
     def close(self): pass
-lr.verify = lambda new, p, est: (True, 1000, "")
 real_append, real_write = lr._append, lr.write_atomic
 def held():
     import fcntl
@@ -958,7 +1034,7 @@ if os.environ.get("MARK_FAIL"):
         if path.name == "fired.json": raise OSError("cannot mark")
         return real(path, data)
     crossing.write_private = mark
-print(crossing.fire(Path({rollout!r}), lambda *a, **k: None, server=Fake,
+print(crossing.fire(Path({rollout!r}), lambda *a, **k: None, server=Fake, edit=os.environ.get("EDIT"),
                     requested=json.loads(os.environ["REQUESTED"]) if os.environ.get("REQUESTED") else None))
 print('loam_memory imported:', 'loam_memory' in sys.modules)
 """
@@ -1100,6 +1176,16 @@ class Fire(Crossing):
         self.assertIn("holds 2 items", rollout(items + [extra]))   # one item too many
         self.assertIn("header is not in", rollout([]))
 
+    def test_read_back_rejects_role_changes_even_when_text_matches(self):
+        from tilth.loam import crossing, rotate
+        nonce = "example"
+        header = rotate.dev(f"=== loam === nonce {nonce} · check")
+        notes = rotate.carried_data(rotate.NOTES + "\nSynthetic carry note")
+        path = self.root / "changed-role.jsonl"
+        write_rollout(path, [event("response_item", header),
+                             event("response_item", {**notes, "role": "developer"})])
+        self.assertIn("item 1", crossing.read_back(path, [header, notes], nonce))
+
     def test_a_git_error_inside_a_repo_is_refused(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         (self.root / ".gitignore").write_text("state/words/\n")
@@ -1152,20 +1238,56 @@ class Fire(Crossing):
         root = self.root / "crossings"
         root.mkdir()
         now = int(time.time())
-        for name, age, fired in [("a", 10, True), ("b", 9, True), ("c", 8, True), ("d", 1, True),
-                                 ("hold", 30, False)]:
+        named = lambda age: f"{now - age * 86400}-{age:012x}"                                     # as fire() names them
+        a, b, c, d1, hold = (named(x) for x in (10, 9, 8, 1, 30))
+        for name, age, fired in [(a, 10, True), (b, 9, True), (c, 8, True), (d1, 1, True), (hold, 30, False)]:
             d = root / name
-            d.mkdir()
-            (d / "in").mkdir()
-            (d / "in" / "x").write_text("raw")
+            (d / "in").mkdir(parents=True)
+            (d / "in/meta.json").write_text(json.dumps({"as_of": int(name[:10]), "nonce": name[11:]}))      # from before owner.json
             (d / "in").chmod(0o500)
             if fired:
                 (d / "fired.json").write_text(json.dumps({"as_of": now - age * 86400}))
         logged = []
         crossing.prune(root, lambda **k: logged.append(k))
-        self.assertEqual(sorted(p.name for p in root.iterdir()), ["c", "d", "hold"])
-        self.assertEqual(sorted(k["crossing"] for k in logged), ["a", "b"])
+        self.assertEqual({p.name for p in root.iterdir()}, {c, d1, hold})
+        self.assertEqual({k["crossing"] for k in logged}, {a, b})
         self.assertTrue(all(k["stage"] == "pruned" and k["bytes"] > 0 for k in logged))
+        stopped = [named(x) for x in range(25, 20, -1)]                                           # before the switch, again and again
+        sign = lambda d: (d / crossing.OWNER).write_text(json.dumps({"crossing": d.name}))
+        for name in stopped:                                                                      # one didn't get as far as its copy
+            (root / name).mkdir()
+            sign(root / name)
+        during = root / named(40)                                                                 # stopped during it: recovery may need it
+        during.mkdir()
+        sign(during)
+        (during / crossing.AFTERMATH).write_text("{}")
+        saved = root / "hand-saved-audit"                                                         # not Tilth's
+        saved.mkdir()
+        (saved / "notes").write_text("mine")
+        (root / named(41)).symlink_to(saved)
+        (root / named(42) / "in").mkdir(parents=True)                                             # the right name, and nothing that says so
+        (root / named(42) / "notes.txt").write_text("mine")
+        (root / named(43)).mkdir()                                                                # says so through a link
+        (saved / "meta.json").write_text(json.dumps({"as_of": int(named(43)[:10]), "nonce": named(43)[11:]}))
+        (root / named(43) / "in").symlink_to(saved)
+        (root / named(44)).mkdir()                                                                # another's
+        (root / named(44) / crossing.OWNER).write_text(json.dumps({"crossing": named(45)}))
+        crossing.prune(root, lambda **k: None)
+        self.assertEqual({p.name for p in root.iterdir()},
+                         {c, d1, *stopped[-3:], during.name, saved.name, *(named(x) for x in (41, 42, 43, 44))})
+        self.assertEqual((saved / "notes").read_text(), "mine")
+
+    def test_a_folder_that_was_there_already_is_made_private(self):
+        arch = self.root / "arch/threads"
+        arch.mkdir(parents=True)
+        arch.chmod(0o755)
+        self.assertIn("Rotated.", self.fire())
+        self.assertEqual(arch.stat().st_mode & 0o777, 0o700)
+
+    def test_a_changed_conversation_stopped_again_and_again_fills_no_disk(self):
+        for _ in range(5):
+            self.assertIn("changed after you asked", self.fire(EDIT="another"))
+        self.assertEqual(len(list((self.root / "state/words/crossings").iterdir())), 3)
 
     def test_a_failure_after_the_switch_still_reports_the_switch(self):
         for flag, said in [("PRUNE_FAIL", "pruning old crossings failed"), ("MARK_FAIL", "marking the crossing fired failed")]:
@@ -1198,8 +1320,9 @@ class Fire(Crossing):
         root = self.root / "state/words/crossings"
         fired = next(root.iterdir())
         old = int(time.time()) - 30 * 86400
-        for d, age in [(fired, old)] + [(root / f"z{k}", int(time.time()) - k) for k in range(2)]:
+        for d, age in [(fired, old)] + [(root / f"{int(time.time()) - k}-{k:012x}", int(time.time()) - k) for k in range(2)]:
             d.mkdir(exist_ok=True)
+            (d / crossing.OWNER).write_text(json.dumps({"crossing": d.name}))
             d.chmod(0o700)
             (d / "fired.json").unlink(missing_ok=True)
             (d / "fired.json").write_text(json.dumps({"as_of": age}))
@@ -1366,6 +1489,10 @@ print(blocks.recall({old!r}))""")
         out = self.fire(POINTER_BUDGET="250")
         self.assertTrue(out.startswith("HOLD"), out)
         self.assertIn(k, out)                                          # the reason names the key
+        stopped = lambda: [d for d in (self.root / "state/words/crossings").iterdir() if not (d / "fired.json").exists()]
+        for _ in range(4):                                             # however often it is asked for
+            self.assertTrue(self.fire(POINTER_BUDGET="250").startswith("HOLD"))
+        self.assertEqual(len(stopped()), 3)
         self.assertEqual(self.rows(), rows_before)                     # the pointer set is untouched
         self.assertFalse((self.root / "state/words/memory/pending-commit.json").exists())
         words.write_bytes(good)                                        # repaired

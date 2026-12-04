@@ -2,21 +2,11 @@
 
 **Long Codex sessions that keep going when the context window fills, and keep what happened.**
 
-> **Experimental.** An outside review of 0.1.0 found problems that are not fixed yet. Until
-> they are, don't leave Tilth running unattended, and don't use it where the agent reads text
-> you don't trust.
->
-> - **Notes are shared between projects.** The agent's notes are kept in one place for the
->   whole machine, so notes from one project can be carried into another. Use Tilth for one
->   project at a time, and delete `carry.md` and `live.md` in `~/.tilth/state` before you
->   start on the next.
-> - **Carried text gets too much authority.** The agent's notes and the first words of old
->   messages reach the new window as developer messages. Text the agent copied from somewhere
->   else can be taken for instructions.
-> - **The check of a new window is not locked down.** It does not force a read-only sandbox
->   or repeat the session's own safety settings.
-> - **Requests for a crossing are trusted too much.** They sit in a folder the agent can write
->   to, and Tilth acts on them outside the agent's sandbox.
+> **Experimental.** An outside review of 0.1.0 found four problems: notes shared between
+> projects, carried text with too much authority, an unlocked check of the new window, and
+> requests that were trusted too much. Two later reviews of the code found twenty more. All of
+> them are fixed. Tilth is still young, so look at what it does before you leave it running
+> unattended.
 
 A coding agent can only see so much text at once: its context window. One that
 works for hours fills it many times. Codex then summarises the conversation and
@@ -57,6 +47,12 @@ When the window is full, Tilth crosses to a new one, reopens Codex there, and th
 agent carries on. Nobody has to approve anything or be at the keyboard. In a test
 on Ubuntu 24.04 the switch took seven seconds.
 
+If you are typing, it waits. If you go on working, or have another session open in the same
+Codex, it doesn't cross, and Codex may summarise that window as usual.
+
+When you close Codex, Tilth prints the line that takes you back to the session:
+`tilth run resume <id>`.
+
 ## Install
 
 You need Linux (or WSL 2) and [Codex](https://github.com/openai/codex), signed in.
@@ -64,19 +60,23 @@ You need Linux (or WSL 2) and [Codex](https://github.com/openai/codex), signed i
 one. On Ubuntu 24.04:
 
 ```sh
-sudo apt install -y pipx git bubblewrap emacs-nox
+sudo apt install -y --no-install-recommends pipx git bubblewrap emacs-nox
 pipx ensurepath && export PATH="$HOME/.local/bin:$PATH"
-pipx install git+https://github.com/magnusribsskog/tilth
+pipx install git+https://github.com/magnusribsskog/tilth@v0.2.0
 
-# Ubuntu 24.04 blocks the sandbox Tilth builds new windows in. This allows it, for bwrap only:
-sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+# Ubuntu 24.04 blocks the sandbox Tilth builds new windows in. If it does here, and there is
+# no profile for bwrap already, this allows it, for bwrap only:
+if ! bwrap --unshare-all --ro-bind / / true 2>/dev/null; then
+sudo dd of=/etc/apparmor.d/bwrap conv=excl status=none <<'PROFILE' &&
+# made for Tilth
 abi <abi/4.0>,
 include <tunables/global>
 profile bwrap /usr/bin/bwrap flags=(unconfined) {
   userns,
 }
 PROFILE
-sudo apparmor_parser -r /etc/apparmor.d/bwrap
+  sudo apparmor_parser -r /etc/apparmor.d/bwrap
+fi
 
 tilth init            # shows what it would change in ~/.codex, and changes nothing
 tilth init --apply    # does it, and keeps backups
@@ -91,6 +91,11 @@ trust Tilth's hooks. Say yes, or Tilth can't do anything.
 
 `tilth run` passes its arguments to Codex, so `tilth run -m gpt-6-luna` works.
 
+If you installed Codex with npm, `tilth update` updates it. It checks before and after that Tilth
+works with it, and goes back if something that worked before no longer does. One of the checks asks
+a model for one word, with your Codex sign-in; `tilth update --offline` leaves that out. To update
+Tilth itself, run the `pipx install` line of the new version with `--force`.
+
 ## Uninstall
 
 ```sh
@@ -98,8 +103,9 @@ tilth uninstall --apply      # takes Tilth's hooks and rules out of Codex
 pipx uninstall tilth
 rm -f ~/.codex/tilth.toml ~/.codex/*.tilth-backup-* ~/.codex/rules/*.tilth-backup-*
 
-# The sandbox permission, if you added it and nothing else needs it:
-sudo apparmor_parser -R /etc/apparmor.d/bwrap && sudo rm /etc/apparmor.d/bwrap
+# The sandbox permission, if it was made for Tilth and nothing else needs it now:
+[ ! -L /etc/apparmor.d/bwrap ] && grep -qx "# made for Tilth" /etc/apparmor.d/bwrap 2>/dev/null &&
+  sudo apparmor_parser -R /etc/apparmor.d/bwrap && sudo rm /etc/apparmor.d/bwrap
 ```
 
 This leaves your data in `~/.tilth`. To delete that too, archive and all:
@@ -113,8 +119,8 @@ This leaves your data in `~/.tilth`. To delete that too, archive and all:
    the window twice, in a sandbox without network, and the two must match.
 3. The old session is archived on your disk, with the API keys and other secrets
    Tilth recognises blanked out.
-4. The new window is created, read back, and compared with what was built. One
-   short extra call to the session's own model checks that it opens.
+4. Tilth creates the new window and compares its saved items, including their
+   message roles, with the package it built. This check runs without a model turn.
 5. Codex closes and reopens in the new window, and the agent carries on. If its
    turn was stopped, it is told to check first what it had finished.
 
@@ -123,16 +129,16 @@ there with a message to carry on, and compacts that window as it normally would.
 Tilth also leaves a window to Codex when a crossing would free too little room, or
 when another crossing opened that window less than ten minutes ago.
 
-Tilth calls no other model unless you switch that on, and needs no API key.
+Standard crossings need no Tilth API key. Optional summaries use the models you configure.
 [OPERATOR.md](docs/OPERATOR.md) has the details.
 
 ## What is kept on your disk
 
 When Tilth crosses, it keeps the old session in `~/.tilth/threads`, compressed, with the
 secrets it recognises blanked out. There is no time limit. Tilth also keeps working copies
-of recent crossings in `~/.tilth/state/words/crossings`, with nothing blanked out: the last
-two that succeeded always, older ones for at least a week, and failed ones until you
-delete them.
+of recent crossings in `~/.tilth/state/lines/<id>/words/crossings`, with nothing blanked out: the last
+two that succeeded, older ones for at least a week, the last three that were stopped before the
+switch, and any that was interrupted during it.
 
 These files stay on your machine, outside your project repositories. Tilth never sets up a
 remote and never pushes. Backup is up to you.
@@ -146,13 +152,17 @@ compressed, in `~/.tilth/state/memory-history`.
 
 ## Limits
 
-- **`tilth run` is new.** It has been tested on Ubuntu 24.04 with Codex 0.173.0. The
+- **`tilth run` is new.** It has been tested on Ubuntu 24.04 with Codex 0.174.0. The
   authors have used crossings in their own work since October 2026.
 - **Work in progress can be interrupted.** A full window stops the turn it fills in.
   The agent is told to check what it had finished, and it can still miss a step.
-- **A crossing closes Codex** and opens it again, which clears the terminal's
-  scrollback. Any command Codex still has running is stopped too: Codex's own sandbox
-  ends it when Codex closes. A dev server the agent started has to be started again.
+- **A crossing closes Codex** and opens it again. Tilth waits until you have stopped typing,
+  but a message you had typed and not sent is not carried over. Any command Codex still has
+  running is stopped too: Codex's own sandbox ends it when Codex closes. A dev server the
+  agent started has to be started again.
+- **Separate notes are not secret notes.** Each piece of work has its own notes, and Codex
+  is only given its own. Another session of yours can still read the files. Without Codex's
+  sandbox (`--yolo`, or full access), nothing stops the agent from changing them either.
 - **Codex only**, on Linux or WSL 2.
 - Tilth keeps the record and says where to look. It does not make the model
   remember everything in it.

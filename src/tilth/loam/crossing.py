@@ -16,8 +16,7 @@
             lists what it did not examine. No model takes part.
   fire      Refuses without a passing verdict for exactly this package, and builds it
             once more to be sure. Then it archives the old session, creates the new
-            thread, reads it back, and compares it item for item with the package.
-            One real call checks that it opens, and then the current thread is switched.
+            thread, and compares the persisted items with the package before switching.
 
   ripen     Optional ([ripen] in tilth.toml), between crossings: a model writes memory
             blocks from old exchanges, and another model checks each line. A block is
@@ -38,6 +37,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import stat as stat_mod
 import sys
@@ -235,7 +235,8 @@ def pointer_item(keys: list[str], receipts: dict, marker: str) -> dict:
         first = " / ".join(r.get("first") or [])
         lines.append(f"- {k} · {r.get('start') or 'undated'} · {first[:100]}")
     lines.append("⟦/loam pointer · to read one: tilth loam recall <key>; to search: tilth loam search <term>⟧")
-    return {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "\n".join(lines)}]}
+    from tilth.loam.rotate import carried_data
+    return carried_data("\n".join(lines))
 
 
 # Without memory blocks the pointer list only grows, so the window shows the newest lines
@@ -262,7 +263,7 @@ def pointer_layout(keys: list[str], receipts: dict, marker: str, budget: int, in
     arithmetic (toks() is the item's JSON length, which adds up line by line) and only the
     one that fits is built. Every split is tried, because a longer list can be smaller:
     the fold line loses its dates when no dated key is left in it."""
-    from tilth.loam.rotate import toks, CHARS_PER_TOKEN
+    from tilth.loam.rotate import carried_data, toks, CHARS_PER_TOKEN
 
     def line(k):
         r = receipts.get(k) or {}
@@ -272,7 +273,7 @@ def pointer_layout(keys: list[str], receipts: dict, marker: str, budget: int, in
         text = "\n".join([f"{marker} · {len(keys)} older exchange(s), no longer in this window⟧", *fold,
                           *map(line, visible),
                           "⟦/loam pointer · to read one: tilth loam recall <key>; to search: tilth loam search <term>⟧"])
-        return {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]}
+        return carried_data(text)
 
     def fold(h, compact=False):                          # the oldest h keys, from running totals
         if not h:
@@ -393,7 +394,13 @@ def ripen(rollout: Path) -> str:
             covered = {k for b in latest_by_id(jsonl(st["ripe"]))
                        if all(verified.get(x) == b.get("receipts", {}).get(x) for x in b["keys"]) for k in b["keys"]}
             covered |= {k for b in cache for k in b["keys"]}
-            target = [k for k in keys if k not in covered and k in verified]
+            # Every turn's end comes here, and each try is paid for. An answer that can't be used is asked for twice at
+            # most. Where there was no answer, the next try is an hour later.
+            tried = jsonl(lr.MEMORY / "tried.jsonl")
+            if tried and tried[-1].get("no_answer") and time.time() - tried[-1]["at"] < 3600:
+                return "ripen: there was no answer from the model less than an hour ago"
+            count = lambda k: sum(-1 if row.get("no_answer") else 1 for row in tried if k in row["keys"])
+            target = [k for k in keys if k not in covered and k in verified and count(k) < 2]
         if not target:
             return "ripen: nothing to ripen"
         if amb := ambiguous(lr, target):
@@ -402,7 +409,20 @@ def ripen(rollout: Path) -> str:
         from tilth.loam import blocks as loam_memory
         lr.log(stage="ripening", keys=len(target))
         t0 = time.time()
-        b = loam_memory.make_block(target)
+
+        def note(**more):
+            old = os.umask(0o077)
+            try:
+                lr._append(lr.MEMORY / "tried.jsonl", json.dumps({"at": time.time(), "keys": target, **more}) + "\n")
+            finally:
+                os.umask(old)
+        note()
+        try:
+            b = loam_memory.make_block(target)
+        except Exception as e:                                  # no key, no network, a timeout
+            b = {"rejected": repr(e)[:300], "no_answer": True}
+        if b.get("no_answer"):
+            note(no_answer=True)
         if "rejected" in b:
             lr.log(stage="ripen-rejected", keys=len(target), why=b["rejected"])
             return f"ripen: block rejected ({b['rejected']}); the keys stay pointers"
@@ -482,7 +502,8 @@ def spawn_ripen(rollout: Path) -> None:
     from tilth import config as tc
     if not tc.ripen_enabled():
         return
-    subprocess.Popen([sys.executable, "-m", "tilth.loam.crossing", "ripen", str(rollout)],
+    # -P: a hook runs in the agent's project folder, and a `tilth` there must not be imported.
+    subprocess.Popen([sys.executable, "-P", "-m", "tilth.loam.crossing", "ripen", str(rollout)],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
 
@@ -543,11 +564,11 @@ def cooldown(turns: int, tokens: int | None, window: int | None, conf: dict) -> 
 
 
 @private
-def snapshot(rollout: Path, out: Path, as_of: int | None = None, nonce: str | None = None) -> str:
+def snapshot(rollout: Path, out: Path, as_of: int | None = None, nonce: str | None = None, file: tuple | None = None) -> str:
     """Copy everything the build may read into out/in/ and return its hash, the manifest.
     The caller holds the crossing lock. The state lock is taken here, so that all the copies
     are from one moment. The exchanges that leave the window are written to disk here, and
-    every record a pointer will name is checked."""
+    every record a pointer will name is checked. file: (device, inode) the session file must still be."""
     from tilth.loam import rotate as lr
     from tilth import config as tc
     import tilth
@@ -558,6 +579,7 @@ def snapshot(rollout: Path, out: Path, as_of: int | None = None, nonce: str | No
     out.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     out.mkdir(mode=0o700)                        # private before any copy; refuses an existing one
     out.chmod(0o700)
+    write_private(out / OWNER, canonical({"crossing": out.name}))        # before anything that would have to be cleaned up
     inn = out / "in"
     fs = inn / "fs"
     fs.mkdir(parents=True)
@@ -574,11 +596,17 @@ def snapshot(rollout: Path, out: Path, as_of: int | None = None, nonce: str | No
         os.utime(dest, (mtime, mtime))
         return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "mtime": mtime}
 
-    raw = rollout.read_bytes()
+    with open(os.open(rollout, os.O_RDONLY | (os.O_NOFOLLOW | os.O_NONBLOCK if file else 0)), "rb") as f:
+        st = os.fstat(f.fileno())
+        if file and (st.st_dev, st.st_ino) != tuple(file):           # before a byte of it is read
+            raise RuntimeError(f"{rollout} was replaced by another file")
+        raw, st = f.read(), os.fstat(f.fileno())
+    if file and not lr.opens_as(raw.split(b"\n", 1)[0], lr.thread_id(rollout)):
+        raise RuntimeError(f"{rollout} no longer says it is this thread's")
     prefix = raw[:raw.rfind(b"\n") + 1]          # complete lines only: an append-only file's snapshot
     if not prefix:
         raise RuntimeError(f"{rollout}: no complete line to build from")
-    files = {str(rollout): place(rollout, prefix, int(rollout.stat().st_mtime))}
+    files = {str(rollout): place(rollout, prefix, int(st.st_mtime))}
     copy = fs / str(rollout).lstrip("/")             # plan the prefix, never the still-growing file
     dest_words = words_dest(lr, as_of)
     st_ = stores(lr)
@@ -601,8 +629,8 @@ def snapshot(rollout: Path, out: Path, as_of: int | None = None, nonce: str | No
                     continue
                 try:
                     st = p_.stat()
-                    files[str(p_)] = place(p_, p_.read_bytes(), int(st.st_mtime))
-                except FileNotFoundError:
+                    files[str(p_)] = place(p_, lr.plain(p_) if p_ in (lr.LIVE, lr.CARRY) else p_.read_bytes(), int(st.st_mtime))
+                except (FileNotFoundError, NotADirectoryError):
                     files[str(p_)] = {"absent": True}
     finally:
         lr.archive_name = real_archive_name
@@ -739,10 +767,9 @@ def ledger(out: Path, manifest: str, digest: str, items: list) -> tuple[list, li
                 cache[b["id"]] = b
     shelf_seen, pointer_texts, pointer_items = [], [], []
     rows, coverage, hold, seen = [], [], [], set()
+    from tilth.loam.rotate import carried_data_text
     for it in items:
-        if it.get("role") != "developer":
-            continue
-        text = "".join(c.get("text", "") for c in it.get("content") or [])
+        text = carried_data_text(it)
         if text.startswith(SHELF):
             shelf_seen.append(text)
             continue
@@ -923,8 +950,8 @@ def lite_checks(out: Path, meta: dict, sel: dict, body: list) -> list:
             seen = list((e.get("payload") or {}).get("replacement_history") or [])
         elif e.get("type") == "response_item":
             seen.append(e.get("payload") or {})
-    joined = [lr.clean(it) for it in seen]
-    kept = [it for it in joined if lr.lite_keeps(it)]
+    seen = lr.restore_provenance(seen)
+    kept = [lr.carry_item(it) for it in seen if lr.lite_keeps(it)]
     asks = [k for k, it in enumerate(kept) if lr.is_human(it)]
     first = asks[-lr.LITE_CUE_PROMPTS] if len(asks) >= lr.LITE_CUE_PROMPTS else 0
     want = [it for k, it in enumerate(kept) if k >= first or not (
@@ -938,7 +965,7 @@ def lite_checks(out: Path, meta: dict, sel: dict, body: list) -> list:
     def said(xs):
         return [(it["role"], lr.text_of(it.get("content"))) for it in xs
                 if it.get("type") == "message" and (lr.is_human(it) or lr.is_agent(it))]
-    if said(body) != said(joined):
+    if said(body) != said(seen):
         hold.append("the lite body's dialogue is not the frozen window's, in order and verbatim")
     return hold
 
@@ -961,9 +988,18 @@ def audit(out: Path) -> dict:
         reasons.append("the package does not open with this crossing's loam header")
     if not b.get("report", {}).get("fits"):
         reasons.append("the plan does not fit: " + str(b.get("report", {}).get("why")))
+    from tilth.loam import rotate as lr
+    try:
+        items = [items[0], *lr.marked_body(items[0], items[1:])]
+    except (IndexError, ValueError) as exc:
+        reasons.append(f"could not verify carried item provenance: {exc}")
+    if len(items) < 2 or not lr.carried_data_text(items[1]).startswith(lr.NOTES):
+        reasons.append("carried notes must follow the header as assistant output")
+    if any(it.get("role") == "developer" and lr.carried_data_text(it, legacy=True) for it in items):
+        reasons.append("carried data has developer authority")
     if (b.get("selection") or {}).get("mode") == "lite":
         rows, coverage = [], []
-        reasons += lite_checks(out, meta, b.get("selection"), items[1:])
+        reasons += lite_checks(out, meta, b.get("selection"), items[2:])
     else:
         rows, coverage, hold = ledger(out, manifest, b.get("digest"), items)
         reasons += hold
@@ -1148,19 +1184,36 @@ def private_dirs(lr) -> None:
 
 
 
-KEEP_SUCCESSES, KEEP_DAYS = 2, 7
+KEEP_SUCCESSES, KEEP_DAYS, KEEP_STOPPED = 2, 7, 3
 
 
-def prune(root: Path, log) -> None:
-    """HOLDs and failed fires keep everything. A fired crossing (fired.json, written
-    after the switch is verified) is pruned only if it is neither among the newest
-    KEEP_SUCCESSES nor younger than KEEP_DAYS. Each prune is logged with its bytes."""
-    fired = sorted((json.loads((d / "fired.json").read_text())["as_of"], d)
-                   for d in root.iterdir() if (d / "fired.json").is_file())
+OWNER = "owner.json"
+
+
+def made_here(d: Path) -> bool:
+    """Whether Tilth made this folder for a crossing: it says so itself, or, from before it did, its frozen copy does."""
+    if not re.fullmatch(r"\d{10}-[0-9a-f]{12}", d.name):
+        return False
+    for f, name in ((d / OWNER, lambda m: m["crossing"]), (d / "in/meta.json", lambda m: f"{m['as_of']}-{m['nonce']}")):
+        try:
+            if not any(p.is_symlink() for p in (d, f.parent, f)) and name(json.loads(f.read_text())) == d.name:
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return False
+
+
+def prune(root: Path, log, stopped: int = KEEP_STOPPED) -> None:
+    """A fired crossing (fired.json, written after the switch is verified) is pruned only if it is neither among
+    the newest KEEP_SUCCESSES nor younger than KEEP_DAYS. Of those that stopped before the switch, the newest
+    `stopped` stay, to be looked at; one that stopped during it (aftermath.json) always does. Anything else in
+    the folder is not Tilth's to delete. Each prune is logged with its bytes."""
+    ours = sorted(d for d in root.iterdir() if made_here(d))
+    fired = sorted((json.loads((d / "fired.json").read_text())["as_of"], d) for d in ours if (d / "fired.json").is_file())
     now = time.time()
-    for k, (as_of, d) in enumerate(fired):
-        if k >= len(fired) - KEEP_SUCCESSES or now - as_of < KEEP_DAYS * 86400:
-            continue
+    gone = [d for as_of, d in fired[:-KEEP_SUCCESSES] if now - as_of >= KEEP_DAYS * 86400]
+    early = [d for d in ours if not (d / "fired.json").exists() and not (d / AFTERMATH).exists()]
+    for d in gone + early[:max(0, len(early) - stopped)]:
         size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
         for f in [d, *d.rglob("*")]:
             if not f.is_symlink():
@@ -1183,13 +1236,89 @@ def record_verdict(lr, old: str, out: Path, manifest: str, digest: str, v: dict)
                                                            "t": v["t"]}, ensure_ascii=False) + "\n")
 
 
-def fire(path: Path, deliveries_log, server=None, requested: dict | None = None) -> str:
+class Writers:
+    """Codex's own locks on who may write a session, used as Codex does when it publishes one (codex-rs/rollout/src/
+    writer_lock.rs): whoever writes holds the thread's lock, and takes the coordination lock first to get it. With the
+    coordination lock held, and the thread's lock free, nobody is writing and nobody can begin."""
+
+    def __init__(self, lr, thread: str):
+        self.dir, self.open = lr.CODEX_HOME / "thread-writer-locks", []
+        self.path = self.dir / f"{thread}.lock"
+
+    def _free(self, f, seconds: float) -> bool:
+        import fcntl
+        until = time.monotonic() + seconds
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    return False
+                time.sleep(0.05)
+
+    def find(self) -> str | None:
+        """The lock of the Codex that writes now, before it is closed: later, its name may be gone or another file's."""
+        try:
+            self.open.append(self.path.open("r+b"))
+        except OSError:
+            return "it can't be told which Codex writes this session"
+        return "no Codex writes this session" if self._free(self.open[0], 0) else None
+
+    def stop(self) -> str | None:
+        """Nobody writes it any more, and nobody can until release()."""
+        if not self._free(self.open[0], 10):
+            return "a Codex still writes this session"
+        self.open.append((self.dir / ".coordination.lock").open("a+b"))
+        if not self._free(self.open[-1], 30):
+            return "another Codex was busy for half a minute"
+        try:
+            now = self.path.open("r+b")
+        except FileNotFoundError:
+            return None                                          # its writer tidied up
+        self.open.append(now)
+        same = os.path.sameopenfile(now.fileno(), self.open[0].fileno())
+        return None if same or self._free(now, 0) else "a Codex still writes this session"
+
+    def release(self) -> None:
+        for f in self.open:
+            f.close()
+
+
+def late(lr, path: Path, frozen: Path, file: tuple | None) -> str | None:
+    """Why the window can't be left: something was said in it after it was copied, or may have been."""
+    with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        st = os.fstat(f.fileno())
+        if file and (st.st_dev, st.st_ino) != tuple(file):
+            return f"{path} was replaced by another file"
+        now, copied = f.read(), frozen.read_bytes()
+    if not now.startswith(copied):
+        return f"{path} no longer begins with what was copied"
+    if not now.endswith(b"\n"):                                  # half a line, even if it reads as a whole one
+        return lr.BUSY
+    for raw in now[len(copied):].splitlines():
+        try:
+            row = json.loads(raw)
+            said = row["type"] == "response_item" or row["payload"].get("type") in ("task_started", "user_message")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            said = True
+        if said:
+            return lr.BUSY
+    return lr.BUSY if lr.queued(lr.thread_id(path)) else None
+
+
+def fire(path: Path, deliveries_log, server=None, requested: dict | None = None, edit: str | None = None,
+         file: tuple | None = None, close=None) -> str:
     """The whole crossing, under the crossing lock: snapshot, build twice, audit, and then
     switch to the audited window or stop.
 
     requested: how many pointers the request mentioned ({total, visible, folded}). It is only
     reported. The window has usually grown since the request, so more may leave it now, and
-    the plan id usually differs from the requested one."""
+    the plan id usually differs from the requested one.
+    edit: the fingerprint of what the agent agreed to when it asked (rotate.plan). The built window must have the
+    same one, or nothing happens. file: the session file's (device, inode) when it was approved.
+    close: closes the Codex that has the window, or says why not. Only with it closed is it certain that
+    nothing more is said there, so the switch comes after it."""
     import fcntl
     from tilth.loam import rotate as lr
     server = server or lr.AppServer
@@ -1200,17 +1329,34 @@ def fire(path: Path, deliveries_log, server=None, requested: dict | None = None)
     lock = lr.locked(fcntl.LOCK_EX)                 # one crossing at a time
     try:
         old = lr.thread_id(path)
+        if not lr.mine(old):
+            return f"Not fired: thread {old} is not on this line of work. Nothing moved."
         if lr.queued(old):
             return f"Not fired: {lr.queued(old)} message(s) are queued for this thread. Let them arrive, then rotate."
+        try:
+            prune(root, lr.log, KEEP_STOPPED - 1)       # room for this one: if it is stopped, it never gets to the prune at the end
+        except Exception as e:
+            lr.log(stage="prune-failed", why=repr(e)[:300])
         as_of, nonce = int(time.time()), os.urandom(6).hex()
         out = root / f"{as_of}-{nonce}"
-        manifest = snapshot(path, out, as_of=as_of, nonce=nonce)                # 1. one moment, frozen
+        manifest = snapshot(path, out, as_of=as_of, nonce=nonce, file=file)                # 1. one moment, frozen
         _, digest, _ = build_twice(out)                                          # 2. the bytes, twice
         v = audit(out)                                                           # 3. judged by hash
         record_verdict(lr, old, out, manifest, digest, v)
         if v["result"] != "pass":
             return f"HOLD: {'; '.join(v['reasons'])}. Nothing moved; the crossing is kept at {out}."
-        return fire_frozen(lr, old, out, nonce, digest, deliveries_log, server, requested)
+        report = json.loads((out / "build.json").read_text())["report"]
+        if edit is not None and report.get("mode") != "lite" and report.get("edit") != edit:
+            return ("Not fired: the conversation or your notes changed after you asked, so what would move is not what you saw. "
+                    f"Nothing moved. Look again with `{lr.CLI} rotate`, and ask again.")
+        frozen = out / "in/fs" / str(path).lstrip("/")
+        writers = Writers(lr, old)
+        last = close and (lambda: late(lr, path, frozen, file) or writers.find() or close() or writers.stop()
+                          or late(lr, path, frozen, file))
+        try:
+            return fire_frozen(lr, old, out, nonce, digest, deliveries_log, server, requested, before_line=last)
+        finally:
+            writers.release()
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
@@ -1281,7 +1427,6 @@ def _fire_frozen(lr, old, out, nonce, digest, deliveries_log, server, requested,
     try:
         t = srv.call("thread/start", {"cwd": was["cwd"]})["thread"]
         new, new_path = t["id"], t.get("path")
-        lr.CONTEXT[new] = was
         tm.lap("thread_start")
         srv.call("thread/inject_items", {"threadId": new, "items": items}, timeout=120)
         tm.lap("inject")
@@ -1302,13 +1447,7 @@ def _fire_frozen(lr, old, out, nonce, digest, deliveries_log, server, requested,
                "audit": "the audit verdict covers the package only"} if tail else {}))
     if not r.get("fits"):
         return "Not fired. " + lr.show(r)
-    ok, actual, why = lr.verify(new, np_, r["estimate"] + extra)             # 8. one real call
-    tm.lap("verify")
-    if not ok:
-        lr.log(stage="failed", old=old, new=new, nonce=nonce, why=why)
-        return (f"Not switched: the new window did not open properly ({why}). Your current thread is unchanged and "
-                f"nothing was lost; thread {new} stays on disk for inspection.")
-    lr.log(stage="verified", old=old, new=new, actual=actual)
+    lr.log(stage="verified", old=old, new=new, items=len(items))
     # Everything needed after the switch is written down before it, so that nothing after it depends on a read.
     ripe = {b["id"]: b for b in latest_by_id(jsonl(out / "in/fs" / meta["stores"]["ripe"].lstrip("/")))}
     rec = {"digest": digest, "old": old, "new": new, "t": lr.now(), "crossing": str(out),
@@ -1325,6 +1464,7 @@ def _fire_frozen(lr, old, out, nonce, digest, deliveries_log, server, requested,
     from tilth.loam import durable as C                                
     C.durable_write(lr.ROTATING, json.dumps({"old": old, "new": new, "nonce": nonce, "t": lr.now()}).encode(),
                     mode=0o644)
+    lr.line.follow(lr.STATE, old, new)                                       # the same line of work
     C.durable_write(lr.LINE, (new + "\n").encode(), mode=0o644)            # 9. the switch
     tm.lap("switch")
     # From here the new thread is the current one. A later step that fails is logged and named
@@ -1368,8 +1508,7 @@ def _fire_frozen(lr, old, out, nonce, digest, deliveries_log, server, requested,
         if requested and requested != split:
             said += f"; the request said {requested.get('total')}, and the window grew after it"
         said += "."
-    return (f"Rotated. Your line is now thread {new} ({actual // 1000}k measured, ~{r['estimate'] // 1000}k "
-            f"estimated).{said} The old thread {old} is archived at {dest}. "
+    return (f"Rotated. Your line is now thread {new} (~{(r['estimate'] + extra) // 1000}k estimated).{said} The old thread {old} is archived at {dest}. "
             f"End your turn now. Your next turn opens there. "
             f"{lr.OP}: if Codex is open, /resume {new}.\n"
             f"To go back if anything is wrong: {lr.CLI} unrotate" + warn)
@@ -1515,6 +1654,8 @@ def _sealed(inn: str) -> None:
             ptr = [pointer_item(named, lr.receipts(), lr.POINTER)] if named else []
         body = memory + ptr + p["items"][p["memory_n"]:]
     items = lr.window(p, body, meta["nonce"], iso(as_of), meta["archive_name"], rollout)
+    header = lr.text_of(items[0]["content"])
+    p["report"]["estimate"] += lr.toks(header) - lr.toks(header.rpartition(lr.PROVENANCE)[0])
     if refused:
         raise SystemExit(f"sealed build: refused {sorted(set(refused))}: is not in the snapshot")
     # Every runtime path this build touched, plus every loaded module, including those

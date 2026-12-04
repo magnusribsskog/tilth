@@ -27,6 +27,11 @@ def turn(tid, user, reply, tools=0, out_size=10):
     return rows
 
 
+def injected(items):
+    header = loam.with_provenance("=== loam === nonce previous · test", items)
+    return [event("response_item", it) for it in [header, *items]]
+
+
 class Loam2(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -155,7 +160,7 @@ class Loam2(unittest.TestCase):
         mem.register({"id": "m-000001", "keys": [], "span": "a to b",
                       "block": f"{loam.FENCE} · m-000001⟧\nsaid\tx\t[aaaaaaaa]", "shelf": "t"}, THREAD)
         carried, _ = loam.memory_layout()
-        rows = [event("response_item", it) for it in carried]
+        rows = injected(carried)
         rows += turn("t1", "hello", "hi")
         p = loam.plan(self.rollout(rows))
         fenced = [it for it in p["items"] if loam.text_of(it.get("content")).startswith(loam.FENCE)]
@@ -167,7 +172,7 @@ class Loam2(unittest.TestCase):
         p1 = loam.plan(self.rollout(rows + turn("t1", "next", "ok")))
         stubs = [it for it in p1["items"] if loam.text_of(it.get("content")).startswith("[loam stub")]
         self.assertTrue(stubs and "outputs elided" in loam.text_of(stubs[0]["content"]))
-        rows2 = [event("response_item", it) for it in p1["items"]] + turn("t2", "later", "fine")
+        rows2 = injected(p1["items"]) + turn("t2", "later", "fine")
         p2 = loam.plan(self.rollout(rows2, "rollout-2026-09-29T08-00-00-" + THREAD + ".jsonl"))
         faded = [loam.text_of(it["content"]) for it in p2["items"]
                  if loam.text_of(it.get("content")).startswith("[loam stub")]
@@ -186,7 +191,7 @@ class Loam2(unittest.TestCase):
         with patch.object(loam, "WORDS_HIGH", 10 ** 9):                       # nothing ages at the first crossing
             p1 = loam.plan(self.rollout(rows))
         self.assertFalse(p1["aging"])
-        rows2 = [event("response_item", it) for it in p1["items"]]
+        rows2 = injected(p1["items"])
         for i in range(3):
             rows2 += at(turn(f"n{i}", f"later {i} " + "w" * 400, f"reply {i} " + "v" * 400), "2026-11-07T08:00:00Z")
         p2 = loam.plan(self.rollout(rows2, "rollout-2026-11-07T08-00-00-" + THREAD + ".jsonl"))
@@ -204,7 +209,7 @@ class Loam2(unittest.TestCase):
         rows += at(turn("t1", "newest", "ok"), "2026-11-06T10:00:00Z")
         with patch.object(loam, "TARGET", 0), patch.object(loam, "WORDS_HIGH", 10 ** 9):
             p1 = loam.plan(self.rollout(rows))
-        rows2 = [event("response_item", it) for it in p1["items"]]
+        rows2 = injected(p1["items"])
         for i in range(3):
             rows2 += at(turn(f"n{i}", f"later {i} " + "w" * 400, f"reply {i} " + "v" * 400), "2026-11-07T08:00:00Z")
         return self.rollout(rows2, "rollout-2026-11-07T08-00-00-" + THREAD + ".jsonl")

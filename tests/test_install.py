@@ -54,7 +54,7 @@ class Install(unittest.TestCase):
             "    sys.exit(main(['codex-hook', 'stop']))\n"
         )
         hook = subprocess.run([sys.executable, "-c", simulated], env=self.env, capture_output=True,
-                              text=True, timeout=60)
+                              text=True, timeout=60, input="{}")       # as Codex does: something, and then the end
         self.assertEqual(hook.returncode, 0, hook.stderr)
         self.assertEqual(hook.stdout, "")
 
@@ -215,6 +215,25 @@ class Launcher(unittest.TestCase):
         self.assertTrue(all(c.startswith(f"{a} codex-hook ") for c in ours), ours)
         self.assertIn(json.dumps([str(a), "memory", "write"]), self._rules())
         self.assertIn("Nothing to do", self.tilth("init", "--apply"))
+
+    def test_uninstall_works_after_the_launcher_is_gone(self):
+        for record in (True, False):
+            a = self._launch("aaa").rename(self.r / "opt/mine")             # a name nothing else would recognise
+            self._conf(f'[install]\nlauncher = "{a}"\n')
+            self.tilth("init", "--apply")
+            a.unlink()
+            if not record:
+                (self.codex / "tilth-managed.json").unlink()
+            self.tilth("uninstall", "--apply")
+            self.assertEqual(self._cmds(), [FOREIGN["command"]], record)
+            self.assertNotIn("memory", self._rules())
+
+    def test_uninstall_says_when_the_hooks_cannot_be_read(self):
+        self.hooks.write_text("{not json")
+        r = subprocess.run([sys.executable, "-m", "tilth", "uninstall", "--apply"], env=self.env, capture_output=True, text=True)
+        self.assertEqual((r.returncode, self.hooks.read_text()), (1, "{not json"))
+        self.assertIn("not valid JSON", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_a_pip_install_migrates_in_place_and_keeps_positions(self):
         self.tilth("init", "--apply")                          # pip default first

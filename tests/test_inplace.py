@@ -79,7 +79,8 @@ class InplaceTests(unittest.TestCase):
                 self.assertIn("evidence", carried[0])                     # the outcome, inline
                 self.assertIn("line 4–5", carried[0])                      # and where the originals are
                 second = root / f"rollout-2026-09-29T07-04-00-{THREAD}_{SEGMENT}.jsonl"
-                rows2 = [event("response_item", item) for item in one["items"]]
+                header = loam.with_provenance("=== loam === nonce first · test", one["items"])
+                rows2 = [event("response_item", item) for item in [header, *one["items"]]]
                 rows2 += [event("event_msg", {"type": "task_started", "turn_id": "turn-2"}),
                           event("response_item", message("user", "later turn")),
                           event("response_item", message("assistant", "later answer")),
@@ -190,6 +191,24 @@ class HarnessFilter(unittest.TestCase):
         with isolated(self.root, self.live):
             return [loam.text_of(it.get("content")) for it in loam.plan(path)["items"] if it.get("role") == "developer"]
 
+    def test_old_crossing_metadata_cannot_reappear_as_developer_text(self):
+        legacy_header = "=== loam === nonce abc · previous crossing\n## Your carry note\nold note"
+        legacy_block = loam.FENCE + " · m-old · archived summary⟧"
+        legacy_stub = "[loam stub · turn carried · 1 tool call(s), faded. historical command]"
+        path = self.rollout(f"rollout-{THREAD}.jsonl", [legacy_header, legacy_block, legacy_stub],
+                            [legacy_header, legacy_stub, "Original developer context"])
+        with isolated(self.root, self.live):
+            full = loam.plan(path)["items"]
+            with patch.dict(loam.tc.CONF["loam"], {"mode": "lite"}):
+                lite = loam.plan(path)["items"]
+        for items in (full, lite):
+            self.assertNotIn(legacy_header, [loam.text_of(it["content"]) for it in items])
+            self.assertIn(dev("Original developer context"), items)
+            self.assertFalse(any(it["role"] == "developer" and
+                                 loam.carried_data_text(it, legacy=True) for it in items))
+        self.assertIn(loam.carried_data(legacy_block), lite)
+        self.assertIn(loam.carried_data(legacy_stub), full)
+
     def test_harness_items_are_never_carried_hook_items_are(self):
         for t in HARNESS_ITEMS:
             self.assertTrue(loam.is_harness(dev(t)), t)
@@ -261,7 +280,8 @@ class Restub(HarnessFilter):
         m = [int(x) for x in re.search(r"line (\d+)–(\d+)", live).groups()]
         self.assertEqual(self.lines(path2, (m[1], m[1]))[0]["output"], "file-a\nfile-b")
         # crossing 3: the carried stub fades to one line, and its range still resolves
-        path3, three = self.plan_of(f"rollout-2026-10-07T22-00-00-{THREAD}.jsonl", two,
+        header = loam.with_provenance("=== loam === nonce second · test", two)
+        path3, three = self.plan_of(f"rollout-2026-10-07T22-00-00-{THREAD}.jsonl", [header, *two],
                                     [("t4", [message("user", "again"), message("assistant", "ok")], True)])
         faded = [loam.text_of(it.get("content")) for it in three if "turn carried" in loam.text_of(it.get("content"))]
         self.assertEqual(len(faded), 1)

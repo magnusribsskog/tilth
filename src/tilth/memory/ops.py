@@ -17,13 +17,13 @@ import sys
 from pathlib import Path
 from tilth import config as tc
 
-MEMORY_ORG = Path(tc.get("paths.memory_org"))
+MEMORY_ORG = tc.path("memory_org")                       # None: no memory file
 
 HEADING  = re.compile(r"^\* (.*)$")
 ID_RE    = re.compile(r"^\[(\d+)\]")
 TITLE_RE = re.compile(r"^\[\d+\] (.*)")
 PROP_RE  = re.compile(r"^[ \t]*:([^:]+):[ \t]*(.*)$")
-REL_HEAD = re.compile(r"^[ \t]*Relations:")
+REL_HEAD = re.compile(r"^[ \t]*Relations:[ \t]*$")
 REL_ITEM = re.compile(r"^[ \t]*-[ \t]*\[(\d+)\][^(]*\(([a-zA-Z_]+)")
 
 
@@ -83,6 +83,8 @@ def _relations(body_lines):
 
 def entries():
     """Parse memory.org once. Returns a list of entry dicts."""
+    if not MEMORY_ORG:
+        sys.exit("There is no memory file: paths.memory_org is empty in tilth.toml")
     if not MEMORY_ORG.exists():
         sys.exit(f"memory.org not found at {MEMORY_ORG}")
     out = []

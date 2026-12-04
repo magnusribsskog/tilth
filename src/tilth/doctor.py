@@ -68,10 +68,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"           uses {r['credential']}" + (f" ({state})" if state else ""))
         if r.get("status"):
             print(f"           {r['status']}")
-        if r.get("fallback"):
-            f = r["fallback"]
-            tier = f", tier {f['tier']}" if f.get("tier") else ""
-            print(f"           fallback: {f['provider']}:{f['model']} ({f['effort']}{tier}), {f['timeout']}s; {f['credential']}")
         if r.get("error"):
             print(f"           {r['error']}")
             (setup if r.get("setup") else bad).append(r["role"])
@@ -97,8 +93,7 @@ def main(argv: list[str] | None = None) -> int:
             "emacs": "writing to the memory file"}
     if any(r.get("provider") == "claude-cli" for r in rows):
         need["claude"] = "the claude-cli provider"
-    if any(r.get("provider") == "codex-cli" or (r.get("fallback") or {}).get("provider") == "codex-cli"
-           for r in rows):
+    if any(r.get("provider") == "codex-cli" for r in rows):
         need["codex"] = "the codex-cli provider"
     for t, why in need.items():
         found = shutil.which(t)
@@ -128,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         bad += private
 
     print("\nLogins of the model commands (checked as this user)")
-    used = {r.get("provider") for r in rows} | {(r.get("fallback") or {}).get("provider") for r in rows}
+    used = {r.get("provider") for r in rows}
     clis = sorted(p for p in used if p in models.LOGIN_PROBES)
     for prov in clis:
         ok, detail = models.login_status(prov)
@@ -357,67 +352,3 @@ def _archive() -> list:
             print(f"  {key:7s} NOT PRIVATE  ({why}; Tilth refuses to write there)")
             bad.append(f"{key} not private")
     return bad
-
-
-def _node_uid() -> int:
-    return rotate_codex_home().lstat().st_uid          # the node is whoever runs Codex
-
-
-def rotate_codex_home() -> Path:
-    from tilth.loam import rotate as lr
-    return lr.CODEX_HOME
-
-
-def _groups(uid: int) -> set[int] | None:
-    """The node's groups, or None if they cannot be known: a uid with no
-    passwd entry can still run with supplementary groups."""
-    import pwd
-    try:
-        pw = pwd.getpwuid(uid)
-        return set(os.getgrouplist(pw.pw_name, pw.pw_gid))
-    except (KeyError, OSError):
-        return None
-
-
-def _has_acl(q: Path) -> bool:
-    """True if q carries a POSIX ACL, or if that cannot be read: an inspection
-    error is unknown, and unknown fails closed. Only a
-    filesystem that cannot hold extended attributes at all means no ACL."""
-    import errno
-    try:
-        names = os.listxattr(q, follow_symlinks=False)
-    except OSError as e:
-        return e.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP)
-    return any(n in ("system.posix_acl_access", "system.posix_acl_default") for n in names)
-
-
-def _writable_by(path: Path, uid: int, groups: set[int] | None) -> tuple[Path, str] | None:
-    """Where uid can write path or replace its entry, and how: owner, group,
-    world, or an ACL this check cannot evaluate. The path
-    itself counts with any write bit. A sticky folder above stops replacing an
-    entry someone else owns, but not creating a missing one, so it
-    guards only when the entry below it exists."""
-    import stat
-    below_exists = True                               # path itself has no "below"
-    for q in [path, *path.parents]:
-        try:
-            st = q.lstat()
-        except FileNotFoundError:
-            below_exists = False
-            continue
-        if st.st_uid == uid:
-            return q, "owner"
-        if _has_acl(q):
-            return q, "an ACL (not evaluated, or unreadable: treated as writable)"
-        guarded = q != path and q.is_dir() and st.st_mode & stat.S_ISVTX and below_exists
-        below_exists = True
-        if guarded:
-            continue
-        if st.st_mode & stat.S_IWGRP and groups is None:
-            return q, "group (the node's groups are unknown: treated as writable)"
-        if st.st_mode & stat.S_IWGRP and st.st_gid in groups:
-            return q, "group"
-        if st.st_mode & stat.S_IWOTH:
-            return q, "world"
-    return None
-

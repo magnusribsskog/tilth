@@ -277,6 +277,12 @@ class Config(Base):
         tc.CONF["models"]["writer"] = {**tc.DEFAULTS["models"]["writer"], "retries": 0}
         models.spec("writer")
 
+    def test_only_openai_takes_retries_and_changing_provider_needs_no_other_change(self):
+        cli = {"provider": "claude-cli", "model": "claude-haiku-5-5", "effort": "", "key": ""}
+        self.assertIn("retries", self.bad("writer", **cli, retries=1))
+        tc.CONF["models"]["writer"] = {**tc.DEFAULTS["models"]["writer"], **cli}
+        self.assertEqual(models.spec("writer")["provider"], "claude-cli")
+
     def test_key_file_must_be_private_and_name_exact(self):
         s = models.spec("writer")
         self.assertEqual(models.key_value("writer", s), SECRET)

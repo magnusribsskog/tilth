@@ -48,23 +48,26 @@ class Pack(unittest.TestCase):
                        "min old", " h old", "may be stale", "loam_codex.py"):
             self.assertNotIn(banned, out)
 
-    def test_it_matches_what_the_crossing_header_renders(self):
+    def test_it_matches_the_notes_carried_after_the_header(self):
         self.carry.write_text("carry text\nsecond line")
         self.live.write_text("live text")
-        head = lr.text_of(lr.window({"report": {"thread": "t"}, "live": lr.live_md()[0]}, [], "n0", "2026-11-10T00:00:00Z",
-                                    "a.gz", Path("x"))[0]["content"])
+        header, notes = lr.window({"report": {"thread": "t"}, "live": lr.live_md()[0]}, [],
+                                  "n0", "2026-11-10T00:00:00Z", "a.gz", Path("x"))
+        head = lr.text_of(header["content"])
+        self.assertEqual(notes["role"], "assistant")
         out = codex.pack(None)
         for piece in ("carry text\nsecond line", "live text"):
-            self.assertIn(piece, head)
+            self.assertNotIn(piece, head)
+            self.assertIn(piece, lr.text_of(notes["content"]))
             self.assertIn(piece, out)
 
     def test_it_says_what_comes_back_after_a_compaction(self):
         self.carry.write_text("carry text")
         out = codex.pack(None)
-        self.assertIn("When Codex compacts this window, you get a shorter text", out)
+        self.assertIn("When Codex compacts this window, Tilth saves a shorter handoff", out)
         self.assertIn("tilth loam preview", out)
         with mock.patch.dict("os.environ", {"TILTH_RUN": "1"}):
-            self.assertIn("After a /compact by hand, you get", codex.pack(None))
+            self.assertIn("After a /compact by hand, Tilth saves", codex.pack(None))
             self.allow.write_text("")                      # Codex always compacts here
             self.assertIn("When Codex compacts this window", codex.pack(None))
 

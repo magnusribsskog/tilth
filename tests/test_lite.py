@@ -18,6 +18,7 @@ from tilth.loam import rotate as lr
 
 def words(items):
     """Acceptance: the ordered (speaker, verbatim text) of every message of either side."""
+    items = lr.restore_provenance(items)
     return [(it["role"], lr.text_of(it.get("content"))) for it in items
             if it.get("type") == "message" and (lr.is_human(it) or lr.is_agent(it))]
 
@@ -107,7 +108,7 @@ class LiteCrossing(unittest.TestCase):
         src = [json.loads(l)["payload"] for l in self.rollout.read_text().splitlines()
                if l.strip() and json.loads(l).get("type") == "response_item"]
         self.assertEqual(words(items), words(src))
-        body = items[1:]
+        body = items[2:]
         self.assertTrue(lr.text_of(items[0]["content"]).startswith("=== loam ==="))   # this crossing's own header
         texts = [lr.text_of(it.get("content")).lstrip() for it in body if it.get("type") == "message"]
         self.assertFalse(any(t.startswith(("=== loam ===", "[loam stub", "<permissions")) for t in texts))
@@ -132,7 +133,7 @@ class LiteCrossing(unittest.TestCase):
         heads = [it for it in second if lr.text_of(it.get("content", "")).lstrip().startswith("=== loam ===")]
         self.assertEqual(len(heads), 1)                   # the earlier header is replaced, never stacked
         self.assertFalse(any(lr.text_of(it.get("content", "")).lstrip().startswith("[loam stub") for it in second))
-        hooks = lambda xs: [it for it in xs[1:] if not (lr.is_human(it) or lr.is_agent(it))]
+        hooks = lambda xs: [it for it in lr.restore_provenance(xs)[2:] if not (lr.is_human(it) or lr.is_agent(it))]
         self.assertEqual(hooks(second), hooks(first))     # hook items carried once, unchanged
 
 
@@ -166,23 +167,26 @@ class LiteOrderAndAudit(unittest.TestCase):
 
     def check(self, body_expr):
         code = (f"out = Path({str(self.out)!r}); meta = json.loads((out / 'in/meta.json').read_text())\n"
-                "b = json.loads((out / 'build.json').read_text()); body = json.loads((out / 'package.json').read_text())[1:]\n"
+                "b = json.loads((out / 'build.json').read_text()); items = json.loads((out / 'package.json').read_text())\n"
+                "body = lr.marked_body(items[0], items[1:])[1:]\n"
                 f"body = {body_expr}\n"
                 "print(json.dumps(crossing.lite_checks(out, meta, b['selection'], body)))")
         return json.loads(self.helper(code))
 
     def test_an_item_outside_a_turn_keeps_its_place(self):
-        items = self.window(self.out)[1:]
+        items = self.window(self.out)
         self.assertEqual(words(items), words(self.chronological()))
         said = [t for _, t in words(items)]
         self.assertLess(said.index("Node answers 3"), said.index("an aside after turn 3"))
         self.assertLess(said.index("an aside after turn 3"), said.index("Ada asks 4"))
 
     def test_the_cue_boundary_is_the_last_20_prompts(self):
-        texts = [lr.text_of(it["content"]) for it in self.window(self.out)[1:] if it.get("role") == "developer"]
+        texts = [lr.text_of(it["content"]) for it in self.window(self.out)[2:] if it.get("role") == "developer"]
         cues = [t for t in texts if t.startswith("=== hint")]
         self.assertEqual(cues, [f"=== hint ===\ncue {i}" for i in range(3, 22)])   # 23 prompts: the aside counts
-        self.assertIn("⟦loam memory · m-aaaaaa · undated · 2 exchanges⟧\nold block", texts)
+        block = "⟦loam memory · m-aaaaaa · undated · 2 exchanges⟧\nold block"
+        self.assertIn(lr.carried_data(block), self.window(self.out)[2:])
+        self.assertNotIn(block, texts)
         self.assertIn("loam: your window is a hook note", texts)
 
     def test_the_true_body_passes(self):

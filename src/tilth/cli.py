@@ -11,6 +11,8 @@
   tilth doctor [--codex] [--offline]
                                   check the install, and say what is wrong or missing;
                                   --codex: only the checks of Codex; --offline: don't ask npm for its latest version
+  tilth update [version]          update Codex, check that Tilth works with it, and go back if it doesn't;
+                                  --check: only the checks
   tilth selfcheck                 check that every part of Tilth loads with your settings
   tilth version
 
@@ -31,8 +33,30 @@ HOOKS = (*LOAM_HOOKS, *START_HOOKS)
 PKG = Path(__file__).resolve().parent
 
 
+def _event() -> dict:
+    """What Codex tells a hook. Read here once, because the thread decides the folder, before anything
+    from Tilth that uses it is imported; put back for the hook itself."""
+    import io
+    import json
+    text = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
+    sys.stdin = io.StringIO(text)
+    try:
+        ev = json.loads(text)
+    except ValueError:
+        return {}
+    if isinstance(ev, dict) and isinstance(ev.get("session_id"), str):
+        os.environ["CODEX_THREAD_ID"] = ev["session_id"]
+        return ev
+    return {}
+
+
 def _loam(args: list[str], *, hook: bool = False) -> int:
     try:
+        from tilth import line
+        if hook:
+            _event()
+        else:
+            line.for_person(args)
         from tilth.loam import codex
     except Exception as exc:
         print(f"tilth loam: {exc}", file=sys.stderr)
@@ -84,6 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "codex-hook":
         if rest[:1] and rest[0] in START_HOOKS:
             from tilth import start
+            start.bind(_event())
             getattr(start, START_HOOKS[rest[0]])()
             return 0
         if rest[:1] and rest[0] in LOAM_HOOKS:
@@ -102,6 +127,9 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "doctor":
         from tilth import doctor
         return doctor.main(rest)
+    if cmd == "update":
+        from tilth import update
+        return update.main(rest)
     if cmd == "selfcheck":
         # A hook that can't load says nothing, so this is how to find out.
         for m in selfcheck_modules():

@@ -43,7 +43,7 @@ remember. Checking is cheap.
 
 ## Your notes
 
-Both files are in Tilth's state directory, `~/.tilth/state` by default.
+Both files are in a folder of your session's own. `tilth loam pack` shows where.
 
 - **`carry.md`**: what you are doing, what you have promised, your next move, any
   limit you have been given. It goes first in the next window.

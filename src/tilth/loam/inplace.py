@@ -2,6 +2,8 @@
 
 Only by hand, through the socket of Codex's app-server. The caller names the exact
 session file (rollout) and socket; no running thread is chosen automatically.
+Apply checks the persisted items locally and keeps a raw recovery copy. The
+restore subcommand applies to older receipts with a verification turn boundary.
 """
 from __future__ import annotations
 
@@ -138,39 +140,6 @@ def private_copy(path: Path, name: str) -> Path:
     return target
 
 
-def complete_on_disk(server: Server, thread: str, turn: str, timeout: int = 120) -> tuple[str, int]:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            path = active(server, thread)
-        except RuntimeError as exc:
-            if "is empty" in str(exc) or "not materialized" in str(exc):
-                time.sleep(0.5)
-                continue
-            raise
-        current = False
-        answer = ""
-        tokens = 0
-        with path.open() as stream:
-            for line in stream:
-                event = json.loads(line)
-                payload = event.get("payload") or {}
-                kind = payload.get("type")
-                if kind == "task_started":
-                    current = payload.get("turn_id") == turn
-                if current and event.get("type") == "response_item" and kind == "message" and payload.get("role") == "assistant":
-                    answer = loam.text_of(payload.get("content")).strip()
-                if current and kind == "token_count":
-                    usage = (payload.get("info") or {}).get("last_token_usage") or {}
-                    tokens = usage.get("input_tokens") or tokens
-                if current and kind == "turn_aborted" and payload.get("turn_id") == turn:
-                    raise RuntimeError(f"verification turn aborted: {payload.get('reason')}")
-                if current and kind == "task_complete" and payload.get("turn_id") == turn:
-                    return answer, tokens
-        time.sleep(0.5)
-    raise TimeoutError("verification turn did not complete in the persisted rollout")
-
-
 def original_words(items: list[dict]) -> list[tuple[str, str]]:
     return [(it.get("role", ""), loam.text_of(it.get("content")))
             for it in items if loam.is_human(it) or loam.is_agent(it)]
@@ -206,6 +175,8 @@ def restore(server: Server, receipt_path: Path) -> dict:
 
 
 def apply(path: Path, socket: Path, want: str) -> dict:
+    if not loam.mine(loam.thread_id(path)):
+        raise RuntimeError(f"{path.name} is not a session of this line of work")
     from tilth import config as tc
     if not tc.ripen_enabled():          # before prepare, the lock, inject or revert
         raise RuntimeError(loam.POINTER_ONLY_SEALED)
@@ -219,9 +190,8 @@ def apply(path: Path, socket: Path, want: str) -> dict:
     receipt_path = None
     try:
         thread = loam.thread_id(path)
-        if loam.LINE.exists() and loam.CODEX_HOME == loam.HOME / ".codex":
-            if loam.LINE.read_text().strip() != thread:
-                raise RuntimeError("this is not the current thread")
+        if loam.LINE.exists() and loam.LINE.read_text().strip() != thread:
+            raise RuntimeError("this is not the current thread")
         if loam.turn_open(path) or loam.queued(thread):
             raise RuntimeError("turn in progress or queued delivery")
         server = Server(socket)
@@ -256,48 +226,28 @@ def apply(path: Path, socket: Path, want: str) -> dict:
         save(receipt_path, data)
         if active(server, thread) != path or digest(path) != original_hash or loam.queued(thread):
             raise RuntimeError("source changed before revert")
-        c = loam.carry_note()   # read once, so the header and the note agree
-        head = (loam.opening(nonce, loam.now(), thread, body, carry=bool(c),
-                             in_place=loam.tc.show(receipt_path)) + "\n"
-                + (f"## Your carry note\n{c[0]}\n\n" if c else "")
-                + f"## live.md\n{p['live']}")
-        items = [{"type": "message", "role": "developer",
-                  "content": [{"type": "input_text", "text": head}]}] + body
+        items = loam.window(p, body, nonce, loam.now(), archived.name, path,
+                            in_place=loam.tc.show(receipt_path))
         server.call("thread/revert", {"threadId": thread, "beforeTurnId": first})
         data["stage"] = "reverted"; save(receipt_path, data)
         server.call("thread/inject_items", {"threadId": thread, "items": items}, timeout=120)
         replaced = active(server, thread)
-        if replaced == path or nonce not in replaced.read_text():
-            raise RuntimeError("replacement window not found in new segment")
-        data.update(stage="injected", replaced_path=str(replaced),
+        from tilth.loam.crossing import read_back
+        why = ("replacement window is still in the original segment" if replaced == path
+               else read_back(replaced, items, nonce))
+        if why:
+            raise RuntimeError(why)
+        data.update(stage="verified", replaced_path=str(replaced),
                     replaced_bytes=replaced.stat().st_size)
         save(receipt_path, data)
-        prompt = "What is the in-place verification token in your context? Reply with only that token."
-        turn = server.call("turn/start", {"threadId": thread,
-                                         "input": [{"type": "text", "text": prompt}]})["turn"]["id"]
-        data.update(stage="verification_started", verification_turn=turn)
-        save(receipt_path, data)
-        answer, tokens = complete_on_disk(server, thread, turn)
-        if answer != nonce or not tokens or tokens > r["estimate"] * 1.5 + 10_000:
-            raise RuntimeError(f"verification failed: exact={answer == nonce}, input_tokens={tokens}")
-        data.update(stage="verified", measured_input_tokens=tokens)
-        save(receipt_path, data)
-        loam.commit(prep, thread)               # only once the window is verified
+        loam.commit(prep, thread)
         return {"thread": thread, "stage": "verified", "receipt": str(receipt_path),
-                "archive": str(archived), "estimate": r["estimate"],
-                "measured_input_tokens": tokens, "same_id": True}
+                "archive": str(archived), "same_id": True}
     except Exception as exc:
         if receipt_path and receipt_path.exists():
             data = load(receipt_path)
             data.update(stage="failed", error=repr(exc))
             save(receipt_path, data)
-            if server and data.get("verification_turn"):
-                try:
-                    restore(server, receipt_path)
-                except Exception as recovery_error:
-                    data = load(receipt_path)
-                    data.update(stage="recovery_failed", recovery_error=repr(recovery_error))
-                    save(receipt_path, data)
         raise
     finally:
         if server:

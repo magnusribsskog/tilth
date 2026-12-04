@@ -131,9 +131,9 @@ def is_ours(command: str) -> bool:
     return managed_event(command) is not None
 
 
-def rules() -> list[str]:
+def rules(launch: str | None = None) -> list[str]:
     """Codex rules that ask you before every memory write, however it is started."""
-    launch = tc.launcher()
+    launch = tc.launcher() if launch is None else launch
     pats = ([[launch, "memory", "write"]] if launch else []) + [["tilth", "memory", "write"],
             [sys.executable, "-m", "tilth", "memory", "write"],
             [sys.executable, "-P", "-m", "tilth", "memory", "write"],
@@ -289,11 +289,22 @@ def init(apply: bool) -> int:
 def uninstall(apply: bool) -> int:
     home = codex_home()
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    changes = []
+    changes, rec = [], recorded()
+    try:
+        tc.launcher()
+    except ValueError:                                  # it may be gone already: what it wrote is still Tilth's
+        was = str(tc.CONF["install"]["launcher"])
+        tc.CONF["install"]["launcher"] = ""
+        rec["hooks"] += [f"{shlex.quote(was)} codex-hook {h[2]}" for h in HOOKS]
+        rec["rules"] += rules(was)
     hooks_file = home / "hooks.json"
     if hooks_file.exists():
-        doc = json.loads(hooks_file.read_text())
-        gone, rec = 0, recorded()
+        try:
+            doc = json.loads(hooks_file.read_text())
+        except ValueError:
+            print(f"{tc.show(hooks_file)} is not valid JSON: fix it first; nothing changed.", file=sys.stderr)
+            return 1
+        gone = 0
         for event, groups in list(doc.get("hooks", {}).items()):
             kept = []
             for g in groups:
@@ -312,7 +323,7 @@ def uninstall(apply: bool) -> int:
     rules_file = home / "rules" / "default.rules"
     if rules_file.exists():
         lines = rules_file.read_text().splitlines(keepends=True)
-        ours, rec = set(rules()), recorded()
+        ours = set(rules())
         kept = [l for l in lines if not (l.strip() in ours or l.strip() in rec["rules"] or STALE_RULE.match(l.strip()))]
         if len(kept) != len(lines):
             changes.append((f"remove Tilth's rules from {tc.show(rules_file)}",

@@ -193,6 +193,24 @@ class ReviewGate(ShelfCase):
         self.assertIn(":KEYWORDS: a, b, c", text)
         self.assertIn("  A new body.\n\n  Relations:\n  - [2] Other  (supports)\n", text)
 
+    def test_what_is_written_is_what_the_review_shows(self):
+        self.org.write_text(GATED.replace("Relations:\n", "Relations: these are words\n\n  Relations:\n", 1))
+        rev = self.review("update", "1", *self.UPD)
+        self.assertIn("-Relations: these are words\n", rev)
+        r = self.write("update", "1", *self.UPD, "--review", rev)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        self.assertNotIn("these are words", self.org.read_text())
+        self.assertIn("  A new body.\n\n  Relations:\n  - [2] Other  (supports)\n", self.org.read_text())
+
+    def test_no_memory_file_is_said_plainly(self):
+        (self.r / "tilth.toml").write_text(f'[paths]\nstate = "{self.r}/state"\nmemory_org = ""\n')
+        env = {**self.env, "PYTHONPATH": str(ROOT / "src")}
+        for cmd in (["python3", "-m", "tilth.memory.ops", "list"],
+                    ["emacs", "--batch", "--load", str(ELISP), "--eval", "(memory-write-cli)", "--", "tag", "1", "x"]):
+            r = subprocess.run(cmd, env=env, cwd=self.r, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, start_new_session=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("There is no memory file", r.stderr)
+
     def test_an_altered_review_writes_nothing(self):
         rev = self.review("update", "1", *self.UPD).replace("a, b, c", "a, b, c, d")
         r = self.write("update", "1", *self.UPD, "--review", rev)

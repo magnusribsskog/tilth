@@ -30,7 +30,7 @@ from tilth import config as tc
 # every crossing reads the new window back and checks it, whatever the version.
 SUPPORT = {
     "crossing": {
-        "versions": ("0.169.0", "0.170.0", "0.173.0"),
+        "versions": ("0.169.0", "0.170.0", "0.173.0", "0.174.0"),
         "enforced": False,
         "what": "crossings",
     },
@@ -983,8 +983,10 @@ def _freshness_part(inst: dict, run: dict | None, now: float) -> str | None:
         seen = f" ({inst.get('channel')}, looked up {age(now - ok_at)} ago)" if ok_at else ""
         nxt = f["latest"]
         return (f"Codex {installed} is {f['behind']} stable release{'s' if f['behind'] != 1 else ''} behind {nxt}{seen}"
-                + ("" if verified(LIVE_OPERATIONS[0], nxt) else f"; Tilth has not been tested with {nxt} yet") + ".")
-    if f["state"] == "UNKNOWN":
+                + ("" if verified(LIVE_OPERATIONS[0], nxt) else f"; Tilth has not been tested with {nxt} yet") + "."
+                + (" `tilth update` installs it, checks that Tilth works with it, and goes back if it doesn't."
+                   if inst.get("channel") == "npm" else ""))
+    if f["state"] == "UNKNOWN" and (inst.get("channel") or "npm") == "npm":      # elsewhere it can never be told
         return f"Tilth can't tell whether Codex is up to date: {f['why']}."
     return None
 

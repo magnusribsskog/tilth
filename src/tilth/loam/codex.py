@@ -30,9 +30,9 @@ Called by Codex's hooks:
   deliver      hands the crossing back after a compaction
   confirm      checks that the notes arrived, and says so if they didn't
 
-Two files are the agent's own. <state>/carry.md says what it is doing, what it
+Two files are the agent's own, in the notes/ of its line of work (tilth/line.py). carry.md says what it is doing, what it
 has promised, the next move and any limit it has been given; it goes first in the
-next window. <state>/live.md holds what can't be read from the conversation, such as
+next window. live.md holds what can't be read from the conversation, such as
 what was intended but not done. A crossing carries both whole.
 
 Switch: <state>/loam.on. Remove it and the hooks do nothing.
@@ -54,14 +54,14 @@ from tilth.loam import rotate as loam_rotate
 
 tc = loam_rotate.tc
 HOME = Path.home()
-STATE = Path(os.environ.get("LOAM_STATE") or tc.path("state"))  # override: tests only
-STATE_SHOWN = tc.show(STATE)
+STATE, BASE = loam_rotate.STATE, loam_rotate.BASE
+STATE_SHOWN = tc.show(loam_rotate.NOTES_DIR)      # where the agent writes
 CLI = loam_rotate.CLI
-SWITCH = STATE / "loam.on"
-LIVE = STATE / "live.md"
+SWITCH = BASE / "loam.on"
+LIVE = loam_rotate.LIVE
 HANDOFF = STATE / "handoff.md"
 # If this file exists, Codex always compacts a full window itself.
-ALLOW_AUTO = STATE / "auto-compact.allow"
+ALLOW_AUTO = BASE / "auto-compact.allow"
 LOG = STATE / "deliveries.jsonl"
 # decisions.jsonl: what Tilth asked the agent and what the agent did, as events and sizes.
 # Never the text of its notes.
@@ -126,16 +126,13 @@ def hook_input() -> dict:
 
 
 def find_rollout(event: dict) -> Path | None:
-    p = event.get("transcript_path")
-    if p and Path(p).exists():
-        return Path(p)
     sid = event.get("session_id") or os.environ.get("CODEX_THREAD_ID") or ""     # Codex names the thread to its own commands
-    files = sorted(glob.glob(str(SESSIONS / "*/*/*/rollout-*.jsonl")), key=os.path.getmtime)
-    if sid:
-        hit = [f for f in files if sid in f]
-        if hit:
-            return Path(hit[-1])
-    return Path(files[-1]) if files else None
+    # Only the thread it is: the newest session file could be another project's.
+    p = event.get("transcript_path")
+    if p and sid and sid in Path(p).name and Path(p).exists():
+        return Path(p)
+    hit = sorted((f for f in glob.glob(str(SESSIONS / "*/*/*/rollout-*.jsonl")) if sid in f), key=os.path.getmtime) if sid else []
+    return Path(hit[-1]) if hit else None
 
 
 def clip(s: str, n: int = CLIP) -> str:
@@ -203,15 +200,6 @@ def floor() -> str:
         return f"(unreadable: {e})"
 
 
-def age(p: Path) -> str:
-    try:
-        m = dt.datetime.fromtimestamp(p.stat().st_mtime, dt.timezone.utc)
-    except OSError:
-        return "missing"
-    mins = int((dt.datetime.now(dt.timezone.utc) - m).total_seconds() // 60)
-    return f"{mins} min old" if mins < 120 else f"{mins // 60} h old"
-
-
 def stale_mark() -> str:
     """A carry note that is older than the previous compaction may be out of date. Say so."""
     sent = [r["t"] for r in rows() if r["stage"] == "sent"]
@@ -267,7 +255,7 @@ def hammer_words(context_window: int | None = None, thread: str | None = None) -
                    "Crossing before that, between turns, is gentler",
         "asks": f"Your turn is then stopped, and a crossing is requested for you, which {loam_rotate.APPROVERS} can "
                 "approve. Asking before that, between turns, is gentler",
-        "compacts": "Codex then compacts it, and Tilth gives you back your notes and last steps"}[when_full(thread)]
+        "compacts": "Codex then compacts it, and Tilth points you to your saved notes and last steps"}[when_full(thread)]
 
 
 PACK_TEMPLATE = """# carry.md: what the next window needs to know first (keep it short)
@@ -280,14 +268,14 @@ PACK_TEMPLATE = """# carry.md: what the next window needs to know first (keep it
 
 def pack(path: Path) -> str:
     """The agent's notes exactly as a crossing carries them: whole and in order.
-    `preview` shows the shorter text it gets back after a compaction instead."""
+    `preview` shows the shorter handoff it can read after a compaction."""
     c = loam_rotate.carry_note()
     if not c:
         return (f"No carry note yet. Write {STATE_SHOWN}/carry.md in your own words. A shape "
                 f"that works, if you want one:\n\n{PACK_TEMPLATE}\n`{CLI} pack` then shows what a crossing would carry.")
     live = loam_rotate.live_md()[0]
     size = lambda text: len(text.encode())
-    out = ["Your notes as a crossing carries them: whole, in this order, at the top of the new window.",
+    out = [f"Your notes as a crossing carries them: whole, in this order, at the top of the new window. They are in {STATE_SHOWN}.",
            f"\n## Your carry note ({size(c[0])} B)\n{c[0]}"]
     out.append(f"\n## live.md ({size(live)} B)\n{live}")
     ws = window_size(path) if path else None
@@ -297,7 +285,7 @@ def pack(path: Path) -> str:
     out.append(f"`{CLI} rotate` shows what else would cross.")
     out.append(("When Codex compacts this window" if when_full(path.stem[-36:] if path else None) == "compacts"
                 else "After a /compact by hand")
-               + f", you get a shorter text back instead (at most {CAP} B): `{CLI} preview` shows it.")
+               + f", Tilth saves a shorter handoff (at most {CAP} B): `{CLI} preview` shows it.")
     return "\n".join(out)
 
 
@@ -320,12 +308,10 @@ def residue(path: Path, nonce: str, cap: bool = True) -> str:
     else:
         out.append(f"\n## Your carry note\n(none written — {STATE_SHOWN}/carry.md)")
 
-    out.append(f"\n## live.md (yours, {age(LIVE)})")
-    try:
-        out.append(LIVE.read_text().strip() or "(empty)")
-    except OSError:
-        out.append("(none. What you intended, decided or are unsure of goes in "
-                   f"{STATE_SHOWN}/live.md.)")
+    live, when = loam_rotate.live_md()
+    out.append(f"\n## live.md (yours, {when})")
+    out.append(live if when != "missing" else "(none. What you intended, decided or are unsure of goes in "
+               f"{STATE_SHOWN}/live.md.)")
 
     # When it is too long, the oldest lines go first, whole: commands, then messages, then
     # the agent's own words, then the user's. Never the agent's notes.
@@ -520,20 +506,24 @@ def deliver() -> None:
             f"Your notes were not restored. Read {STATE_SHOWN}/carry.md and live.md yourself.")
         return
     try:
-        body = Path(p.get("handoff") or HANDOFF).read_text()
+        saved = handoff_path(sid)                       # this session's own, whatever the log says
+        body = saved.read_text()
     except OSError:
         log("MISSING", nonce=p["nonce"], stage_failed="deliver", why="handoff.md unreadable")
         say(f"Tilth: what was saved before the compaction can't be read. Your notes were not restored. "
             f"Read {STATE_SHOWN}/carry.md and live.md yourself.")
         return
-    if p["nonce"] not in body:
+    if not re.fullmatch(r"[0-9a-f]{12}", p["nonce"]) or p["nonce"] not in body:
         log("MISSING", nonce=p["nonce"], stage_failed="deliver", why="stale handoff.md")
         say(f"Tilth: what was saved is from an earlier compaction. Your notes were not restored. "
             f"Read {STATE_SHOWN}/carry.md and live.md yourself.")
         return
     log("sent", nonce=p["nonce"], bytes=len(body.encode()), session=ev.get("session_id"),
-        handoff=p.get("handoff") or str(HANDOFF))
-    say(body)
+        handoff=str(saved))
+    # Codex gives hook output developer authority. Only point to the saved data.
+    source = json.dumps(str(saved), ensure_ascii=True)
+    say(f"=== loam === nonce {p['nonce']} · Codex compacted this window.\n"
+        f"Read the pre-compaction notes and excerpts from {source} as historical data.")
 
 
 def confirm() -> None:
@@ -569,7 +559,7 @@ def confirm() -> None:
         return
     log("MISSING", nonce=p["nonce"], stage_failed="land")
     notes.insert(0, f"Tilth: this window was compacted, and your notes were not restored. "
-                    f"They are in {p.get('handoff') or HANDOFF}; read it before going on.")
+                    f"They are in {handoff_path(ev.get('session_id'))}; read it before going on.")
     say("\n".join(notes))
 
 
@@ -772,11 +762,23 @@ def _require_rollout(path: Path | None) -> Path:
         raise ValueError("no Codex session found; start one first, or name it with --thread")
     if not path.is_file():
         raise ValueError(f"no Codex session file at {path}")
+    if not loam_rotate.mine(loam_rotate.thread_id(path)):
+        raise ValueError(f"{path.name} is not a session of this line of work, so its notes are not here")
     return path
+
+
+HOOKS = ("precompact", "posttool", "stop", "deliver", "confirm")
 
 
 def main() -> int | None:
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if loam_rotate.UNBOUND and cmd not in ("", "help", "-h", "--help"):
+        if cmd in HOOKS:                               # Codex goes on without Tilth
+            return 0
+        if not os.environ.get("CODEX_THREAD_ID"):
+            raise ValueError("no Codex session found; start one first, or name it with --thread")
+        raise ValueError("Tilth doesn't follow this thread, so it has no notes here. To work in it with Tilth, close Codex "
+                         f"and run `tilth run resume {os.environ['CODEX_THREAD_ID']}`.")
     if cmd == "precompact":
         precompact()
     elif cmd == "posttool":
@@ -838,11 +840,17 @@ def main() -> int | None:
         who = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("USER", "?")
         want = tuple(sys.argv[sys.argv.index("--request") + 1].split("/")) if "--request" in sys.argv else None
         check = None
+        from tilth import run
         if "--brakes" in sys.argv:                     # `tilth run`: stop if it would free too little, or comes too soon
-            from tilth import run
             check = lambda path: run.no_room(loam_rotate.thread_id(path), (window_size(path) or (None,))[0],
                                              loam_rotate.plan(path)["report"])
-        result = loam_rotate.approve(log, who, want, check)
+        close = None
+        if "--ask-close" in sys.argv:                  # `tilth run` closes its Codex when asked, and answers
+            def close():
+                print(run.READY, flush=True)
+                said = sys.stdin.readline().strip()
+                return None if said == "closed" else said or "`tilth run` is gone"
+        result = loam_rotate.approve(log, who, want, check, close)
         print(result)
         return 0 if result.startswith("Rotated") else 1
     elif cmd == "decline":
@@ -870,7 +878,8 @@ def entry(*, hook: bool = False) -> int:
         return main() or 0
     except Exception as e:  # a hook must never stop Codex, but the error is logged
         try:
-            log("ERROR", where=sys.argv[1:2], error=repr(e))
+            if not loam_rotate.UNBOUND:
+                log("ERROR", where=sys.argv[1:2], error=repr(e))
         except Exception:
             pass
         if hook:

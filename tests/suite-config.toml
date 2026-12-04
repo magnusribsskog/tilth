@@ -1,3 +1,6 @@
-# The suite's own tilth config: empty, so every test runs on tilth's defaults and
-# never on this machine's install (tests/suite_config.py). A test that needs a
-# setting declares it in its own fixture.
+# The suite's own tilth config, so every test runs on tilth's defaults and never on this
+# machine's install (tests/suite_config.py). A test that needs a setting declares it in its
+# own fixture. The one thing set here: the state folder can't exist, so a test that forgets
+# to give itself one fails, and doesn't write in the home folder of whoever runs it.
+[paths]
+state = "/dev/null/tilth-tests-have-no-state"

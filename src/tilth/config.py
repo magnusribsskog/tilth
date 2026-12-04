@@ -80,9 +80,9 @@ DEFAULTS = {
         # Used only with [ripen] on. `key` names a variable in paths.key_file; its
         # value never appears here or in any log.
         "writer":  {"provider": "openai", "model": "gpt-6-luna", "effort": "medium",
-                    "key": "OPENAI_API_KEY", "timeout": 900, "retries": 2},
+                    "key": "OPENAI_API_KEY", "timeout": 900},                    # retries: openai only, 2
         "auditor": {"provider": "openai", "model": "gpt-6-luna", "effort": "low",
-                    "key": "OPENAI_API_KEY", "timeout": 180, "retries": 0},
+                    "key": "OPENAI_API_KEY", "timeout": 180},                    # ... and 0
     },
     "paths": {
         "state":     "~/.tilth/state",          # carry.md, live.md, ledgers, switches
@@ -213,6 +213,8 @@ def untracked(d: Path, why: str) -> None:
     old = os.umask(0o077)
     try:
         d.mkdir(parents=True, exist_ok=True)
+        if d.stat().st_mode & 0o077:                    # it was there already, for others to read
+            d.chmod(0o700)
     finally:
         os.umask(old)
     problem = tracked(d)

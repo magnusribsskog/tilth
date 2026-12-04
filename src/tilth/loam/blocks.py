@@ -370,7 +370,7 @@ def make_block(keys: list[str]) -> dict:
     errors = gated["first_audit"].get("ERROR", 0)
     if errors * 2 > sum(gated["first_audit"].values()):
         # An error is not a verdict. Without an auditor, no block is made.
-        return {"rejected": f"auditor unavailable ({errors} errors)", "gate": gated}
+        return {"rejected": f"auditor unavailable ({errors} errors)", "gate": gated, "no_answer": True}
     if not any(LINE.match(l) for l in claims):
         return {"rejected": "the gate left no supported line", "gate": gated}
     starts = [r["start"] for r in rs if r.get("start")]
