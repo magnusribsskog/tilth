@@ -86,7 +86,9 @@ STANCE = ("Your window is not a transcript. Recent exchanges are verbatim; older
           f"  {CLI} search <term>     all of it\n"
           "Checking is cheap. Not checking is how memory goes wrong.")
 CHARS_PER_TOKEN = 3.6
-SKIP_USER = ("<environment_context", "# AGENTS.md", "<user_instructions", "<skills", "<turn_aborted")
+# What Codex writes into a thread as the user, whole. Only for items that don't say where they came from (origin()).
+HOST_BLOCKS = re.compile(r"\s*(?:(?:# AGENTS\.md instructions for [^\n]*\s*<INSTRUCTIONS>.*?</INSTRUCTIONS>"
+                         r"|<(environment_context|user_instructions|turn_aborted|skills?)>.*?</\1>)\s*)+", re.S)
 
 
 def now() -> str:
@@ -95,7 +97,8 @@ def now() -> str:
 
 def toks(obj) -> int:
     s = obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False)
-    return int(len(s) / CHARS_PER_TOKEN)
+    pictures = re.findall(r"data:image/[^\"]*", s)        # counted by the picture, not by its bytes
+    return int((len(s) - sum(map(len, pictures))) / CHARS_PER_TOKEN) + 1500 * len(pictures)
 
 
 def text_of(content) -> str:
@@ -159,11 +162,27 @@ class Window:
         self.injected = mark_rows(self.injected)
 
 
+class Spoken(dict):
+    """An in-memory distinction, like CarriedItem: a person said this, however it reads."""
+
+
+def origin(it) -> str | None:
+    """Who wrote an item in the user's role, as Codex recorded it: "person", "hook" or "host". None where it
+    recorded nothing: what Tilth carried into this window, and older versions of Codex."""
+    meta = (it.get("internal_chat_message_metadata_passthrough") or {}).get("content_item_metadata") or []
+    kinds = [m["provenance"] for m in meta if isinstance(m, dict) and isinstance(m.get("provenance"), dict)]
+    if not kinds:
+        return None
+    return "person" if any(k.get("type") == "user" for k in kinds) else "hook" if any(k.get("hook") for k in kinds) else "host"
+
+
 def is_human(it) -> bool:
-    if it.get("type") != "message" or it.get("role") != "user":
+    """What a person sent: words, pictures or both. Never judged by how it begins: people quote Codex too."""
+    if it.get("type") != "message" or it.get("role") != "user" or not any(
+            c.get("type") != "input_text" or c.get("text", "").strip() for c in it.get("content") or [] if isinstance(c, dict)):
         return False
-    s = text_of(it.get("content")).lstrip()
-    return bool(s) and not s.startswith(SKIP_USER)
+    who = origin(it)
+    return isinstance(it, Spoken) or who == "person" or (who is None and not HOST_BLOCKS.fullmatch(text_of(it.get("content"))))
 
 
 # Codex's own settings, written into a thread as developer items. A new thread gets its
@@ -182,8 +201,8 @@ def is_harness(it) -> bool:
     if it.get("type") == "additional_tools":
         return True
     s = text_of(it.get("content"))
-    if it.get("role") == "user":
-        return it.get("type") == "message" and s.lstrip().startswith("<environment_context")
+    if it.get("role") == "user":                        # AGENTS.md and the environment: a new thread gets its own
+        return it.get("type") == "message" and bool(it.get("content")) and not is_human(it) and origin(it) != "hook"
     return it.get("role") == "developer" and (bool(HARNESS.match(s)) or s.lstrip().startswith(FRESH))
 
 
@@ -201,7 +220,7 @@ def clean(it) -> dict:
     if "encrypted_content" in it:
         return {k: v for k, v in it.items() if k != "internal_chat_message_metadata_passthrough"}
     fields = {k: v for k, v in it.items() if k not in ("id", "internal_chat_message_metadata_passthrough")}
-    return CarriedItem(fields) if isinstance(it, CarriedItem) else fields
+    return CarriedItem(fields) if isinstance(it, CarriedItem) else Spoken(fields) if is_human(it) else fields
 
 
 def paired(items):
@@ -606,7 +625,8 @@ def marked_body(header: dict, body: list) -> list:
             raise ValueError("the injected items differ from their receipt")
     except (TypeError, ValueError) as exc:
         raise ValueError(f"invalid Tilth item provenance: {exc}") from exc
-    marked = list(body)
+    marked = [Spoken(it) if i < count and it.get("type") == "message" and it.get("role") == "user" else it
+              for i, it in enumerate(body)]              # of the user's role, only what people said is carried
     for i in positions:
         marked[i] = CarriedItem(body[i])
     return marked
@@ -917,7 +937,7 @@ def lite_keeps(it) -> bool:
         return False                                  # calls, outputs, reasoning, additional_tools, …
     role, s = it.get("role"), text_of(it.get("content")).lstrip()
     if role == "user":
-        return is_human(it)                           # SKIP_USER: environment, AGENTS.md, skills, aborts
+        return is_human(it)
     if data := carried_data_text(it, legacy=True):
         return data.startswith(FENCE)
     if role == "assistant":

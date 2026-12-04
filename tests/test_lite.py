@@ -27,6 +27,26 @@ def dev(text):
     return message("developer", text)
 
 
+HOST = ("# AGENTS.md instructions for /home/ada/seeds\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>\n"
+        "<environment_context>\n  <cwd>/home/ada/seeds</cwd>\n</environment_context>")
+QUOTES = ("# AGENTS.md is the file I mean.", "<skills are what I want to talk about.", "<environment_context> is a funny word.",
+          "<turn_aborted means what?", "<user_instructions>")
+
+
+def codex(text, *written_by):
+    """A user item as Codex 0.17x writes it, with where each part came from."""
+    it = message("user", text)
+    it["internal_chat_message_metadata_passthrough"] = {
+        "turn_id": "t", "content_item_metadata": [{"provenance": {"type": w, **({"hook": False} if w == "harness" else {})}} for w in written_by]}
+    return it
+
+
+def picture(*written_by):
+    it = codex("", *written_by)
+    it["content"] = [{"type": "input_image", "image_url": "data:image/png;base64," + "A" * 4_000_000}]
+    return it
+
+
 class LiteFilter(unittest.TestCase):
     def test_the_rule_item_by_item(self):
         keep = [message("user", "Ada asks"), message("assistant", "I'll check, then answer."),
@@ -42,8 +62,11 @@ class LiteFilter(unittest.TestCase):
                 dev("=== loam === nonce cccaae5a55c6 · an earlier header"), dev(lr.SHELF + "\nold shelf"),
                 dev(lr.POINTER + " · old pointers⟧"), dev("<permissions instructions>\n…"),
                 dev("You are Codex, an agent based on GPT-6."), dev("This is an incremental tools update."),
-                message("user", "<environment_context>…"), message("user", "# AGENTS.md instructions"),
-                message("assistant", "  ")]
+                message("user", HOST), message("user", "<turn_aborted>\nThe turn was stopped.\n</turn_aborted>"),
+                codex(HOST, "agents_md", "harness"), codex("any words at all", "harness"), message("assistant", "  ")]
+        keep += [message("user", q) for q in QUOTES] + [codex(q, "user") for q in (*QUOTES, HOST)]      # people quote Codex too
+        keep += [lr.clean(codex(HOST, "user"))]                             # and it stays theirs when it is carried
+        keep += [picture("user"), {k: v for k, v in picture("user").items() if not k.startswith("internal")}]
         for it in keep:
             self.assertTrue(lr.lite_keeps(it), it)
         for it in drop:
@@ -191,6 +214,62 @@ class LiteOrderAndAudit(unittest.TestCase):
 
     def test_the_true_body_passes(self):
         self.assertEqual(self.check("body"), [])
+
+    def test_a_rule_the_build_and_the_audit_share_cannot_lose_a_message(self):
+        sent = [*QUOTES, HOST]
+        rows = []
+        for i, text in enumerate(sent):
+            t = turn(f"q{i}", "x", f"Node answers {i}")
+            at = next(k for k, r in enumerate(t) if (r.get("payload") or {}).get("role") == "user")
+            t[at] = event("response_item", codex(text, "user"))
+            t.insert(at + 1, event("event_msg", {"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": text}]}}))
+            rows += t
+        write_rollout(self.rollout, rows)
+        self.out, _ = self.snap("c2")
+        self.build(self.out)
+        self.assertEqual([t for r, t in words(self.window(self.out)) if r == "user"], sent)
+        self.assertEqual(self.check("body"), [])
+        old = ("lr.is_human = lambda it: it.get('role') == 'user' and not lr.text_of(it.get('content')).startswith("     # as it was: both sides, the same mistake
+               "('<environment_context', '# AGENTS.md', '<user_instructions', '<skills', '<turn_aborted'))\n"
+               "body = lr.lite_body(lr.lite_source(next((out / 'in/fs').rglob('rollout-*.jsonl'))))")
+        reasons = self.check("body\n" + old)
+        self.assertEqual(len(reasons), 1, reasons)
+        self.assertIn("a message a person sent is not in the new window: '# AGENTS.md is the file I mean.'", reasons[0])
+
+    def test_a_picture_without_words_is_a_message_too(self):
+        t = turn("p0", "x", "Node answers")
+        at = next(k for k, r in enumerate(t) if (r.get("payload") or {}).get("role") == "user")
+        t[at] = event("response_item", picture("user"))
+        t.insert(at + 1, event("event_msg", {"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "local_image", "path": "/x.png"}]}}))
+        write_rollout(self.rollout, t)
+        self.out, _ = self.snap("c3")
+        self.build(self.out)
+        self.assertEqual([i["content"] for i in self.window(self.out) if i.get("role") == "user"], [picture("user")["content"]])
+        self.assertEqual(self.check("body"), [])
+        reasons = self.check("body\nlr.is_human = lambda it: bool(lr.text_of(it.get('content')).strip()) and it.get('role') == 'user'\n"      # as it was
+                             "body = lr.lite_body(lr.lite_source(next((out / 'in/fs').rglob('rollout-*.jsonl'))))")
+        self.assertIn("a message a person sent is not in the new window: 'a picture'", reasons)
+        self.assertLess(lr.toks(picture("user")), 3000)                     # a picture is not its bytes
+
+    def test_another_picture_in_its_place_is_not_the_same_message(self):
+        a, b = ("data:image/png;base64," + x for x in "AB")
+        gone = ["a message a person sent is not in the new window: 'what is this?'"]
+        pic = lambda url: {"type": "input_image", "image_url": url}
+        more = {"type": "input_text", "text": "and some more"}
+        for k, (logged, shown, held) in enumerate((({"type": "image", "url": a}, pic(a), []), ({"type": "image", "url": a}, pic(b), gone),
+                                                   ({"type": "local_image", "path": "/x.png"}, pic(b), []),
+                                                   ({"type": "local_image", "path": "/x.png"}, more, gone))):      # words don't stand in for a picture
+            t = turn("p0", "x", "Node answers")
+            at = next(k for k, r in enumerate(t) if (r.get("payload") or {}).get("role") == "user")
+            it = codex("", "user")
+            it["content"] = [{"type": "input_text", "text": "what is this?"}, shown]
+            t[at] = event("response_item", it)
+            t.insert(at + 1, event("event_msg", {"type": "item_completed", "item": {
+                "type": "UserMessage", "content": [{"type": "text", "text": "what is this?"}, logged]}}))
+            write_rollout(self.rollout, t)
+            self.out, _ = self.snap(f"p{k}")
+            self.build(self.out)
+            self.assertEqual(self.check("body"), held)
 
     def test_the_audit_holds_on_anything_left_out_moved_or_stale(self):
         cases = {

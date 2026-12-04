@@ -929,7 +929,7 @@ def lite_checks(out: Path, meta: dict, sel: dict, body: list) -> list:
     hold = []
     if sel != LITE_SELECTION:
         hold.append("a lite build selected something: blocks, pointers or aged keys")
-    bad = [k for k, it in enumerate(body) if not lr.lite_keeps(it)]
+    bad = [k for k, it in enumerate(body) if it.get("role") != "user" and not lr.lite_keeps(it)]
     if bad:
         hold.append(f"{len(bad)} item(s) in the lite body break the lite rule (first at {bad[0]})")
     src = frozen(out, meta, meta["rollout"]["path"])
@@ -938,7 +938,7 @@ def lite_checks(out: Path, meta: dict, sel: dict, body: list) -> list:
     # Read again from the session file: the last compaction's replacement_history, then
     # every response item after it, in order, less what the lite rule drops. The body must
     # be exactly that.
-    seen = []
+    seen, sent = [], {"item_completed": [], "user_message": []}
     for raw in src.read_bytes().split(b"\n"):
         try:
             e = json.loads(raw)
@@ -946,10 +946,15 @@ def lite_checks(out: Path, meta: dict, sel: dict, body: list) -> list:
             continue
         if not isinstance(e, dict):
             continue
+        p = e.get("payload") or {}
         if e.get("type") == "compacted":
-            seen = list((e.get("payload") or {}).get("replacement_history") or [])
+            seen, sent = list(p.get("replacement_history") or []), {k: [] for k in sent}
         elif e.get("type") == "response_item":
-            seen.append(e.get("payload") or {})
+            seen.append(p)
+        elif p.get("type") == "user_message":
+            sent["user_message"].append([{"type": "text", "text": p.get("message") or ""}])
+        elif p.get("type") == "item_completed" and (p.get("item") or {}).get("type") == "UserMessage":
+            sent["item_completed"].append(p["item"].get("content") or [])
     seen = lr.restore_provenance(seen)
     kept = [lr.carry_item(it) for it in seen if lr.lite_keeps(it)]
     asks = [k for k, it in enumerate(kept) if lr.is_human(it)]
@@ -962,11 +967,30 @@ def lite_checks(out: Path, meta: dict, sel: dict, body: list) -> list:
         hold.append(f"the lite body is not the frozen window's lite sequence: {len(body)} item(s) against "
                     f"{len(want)}, first difference at {n} (an item added, left out, moved or a stale cue)")
 
-    def said(xs):
+    def said(xs, person):
         return [(it["role"], lr.text_of(it.get("content"))) for it in xs
-                if it.get("type") == "message" and (lr.is_human(it) or lr.is_agent(it))]
-    if said(body) != said(seen):
+                if it.get("type") == "message" and (person(it) or lr.is_agent(it))]
+    if said(body, lambda it: it.get("role") == "user") != said(seen, lr.is_human):
         hold.append("the lite body's dialogue is not the frozen window's, in order and verbatim")
+    # A witness that shares no rule with the build: Codex's own log of what a person sent. All of it has to be there.
+    def same(sent_, part):
+        """One part of a message as Codex logged it, and as it stored it. A picture from a file is logged by its
+        path, so of that one only that a picture is there can be checked, or Codex's note that it couldn't read it."""
+        text, kind = (part.get("text") or "").strip(), sent_.get("type")
+        if kind == "text":
+            return part.get("type") == "input_text" and text == sent_["text"].strip()
+        return (part.get("type") == "input_image" and (kind == "local_image" or part.get("image_url") == (sent_.get("url") or sent_.get("image_url")))
+                or kind == "local_image" and text.startswith("Codex could not read the local image"))
+
+    def holds(item, log):                               # every part, each after the one before
+        left = iter(item)
+        return all(any(same(want, part) for part in left) for want in log)
+    carried = iter([it.get("content") or [] for it in body if it.get("role") == "user"])
+    for log in sent["item_completed"] or sent["user_message"]:
+        log = [c for c in log if c.get("type") in ("image", "local_image") or c.get("type") == "text" and (c.get("text") or "").strip()]
+        if log and not any(holds(item, log) for item in carried):
+            hold.append(f"a message a person sent is not in the new window: {next((c['text'] for c in log if c.get('text')), 'a picture')[:60]!r}")
+            break
     return hold
 
 
@@ -1351,8 +1375,9 @@ def fire(path: Path, deliveries_log, server=None, requested: dict | None = None,
                     f"Nothing moved. Look again with `{lr.CLI} rotate`, and ask again.")
         frozen = out / "in/fs" / str(path).lstrip("/")
         writers = Writers(lr, old)
-        last = close and (lambda: late(lr, path, frozen, file) or writers.find() or close() or writers.stop()
-                          or late(lr, path, frozen, file))
+        # Without close() (a person approved it), Codex stays open: what was said since the copy still stops the switch.
+        last = (lambda: late(lr, path, frozen, file) or writers.find() or close() or writers.stop()
+                or late(lr, path, frozen, file)) if close else (lambda: late(lr, path, frozen, file))
         try:
             return fire_frozen(lr, old, out, nonce, digest, deliveries_log, server, requested, before_line=last)
         finally:

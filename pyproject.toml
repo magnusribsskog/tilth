@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tilth"
 dynamic = ["version"]
-description = "Keeps long OpenAI Codex sessions going: when the context window is full, it moves the work to a new one by fixed rules."
+description = "Alignment control software for long-running OpenAI Codex agents: a memory you approve, and context changes you can audit."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

@@ -254,7 +254,8 @@ class Config(Base):
     def test_default_is_luna_on_the_installs_own_key(self):
         for role in models.ROLES:
             s = models.spec(role)
-            self.assertEqual((s["provider"], s["model"], s["key"]), ("openai", "gpt-6-luna", "OPENAI_API_KEY"))
+            self.assertEqual((s["provider"], s["model"], s["key"]),
+                             ("codex-cli", "gpt-6-luna", "") if role == "recall" else ("openai", "gpt-6-luna", "OPENAI_API_KEY"))
 
     def test_unsupported_settings_are_config_errors(self):
         self.assertIn("effort", self.bad("auditor", provider="claude-cli", key="", effort="none"))
@@ -297,7 +298,7 @@ class Config(Base):
     def test_the_flow_map_never_shows_a_secret(self):
         rows = models.flow()
         self.assertEqual([r["role"] for r in rows], list(models.ROLES))
-        self.assertTrue(all(r["present"] for r in rows))
+        self.assertTrue(all(r["present"] for r in rows if r["provider"] == "openai"))
         self.assertNotIn(SECRET, json.dumps(rows))
         self.configured()
         cli = [r for r in models.flow() if r["provider"] == "claude-cli"]

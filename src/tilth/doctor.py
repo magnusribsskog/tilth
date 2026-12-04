@@ -49,6 +49,9 @@ def main(argv: list[str] | None = None) -> int:
     from tilth.loam import crossing
     bad, setup = [], []
     off = {} if tc.ripen_enabled() else dict.fromkeys(("writer", "auditor"), "[ripen] enabled = false")
+    org = tc.path("memory_org")
+    if not tc.CONF["memory"]["recall"] or not org or not org.exists() or "\n* [" not in org.read_text():
+        off["recall"] = "[memory] recall is off" if not tc.CONF["memory"]["recall"] else "the memory file has no entries yet"
     active = [role for role in models.ROLES if role not in off]
     rows = models.flow(active)
     code = {p.relative_to(crossing.PKG).as_posix(): p.read_bytes() for p in crossing.code_files()}

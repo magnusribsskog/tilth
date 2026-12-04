@@ -987,6 +987,9 @@ class Fake:
                   "content": [{{"type": "input_text", "text": "codex's own instructions"}}], "id": "x0"}}}}]
         for k, it in enumerate(params["items"]):
             it = dict(it, id=f"i{{k}}", internal_chat_message_metadata_passthrough={{"turn_id": "auto-compact-0"}})
+            if os.environ.get("LATE") and k == 2:           # someone goes on in the old window meanwhile
+                with open({rollout!r}, "a") as f:
+                    f.write(os.environ["LATE"])
             if os.environ.get("TAMPER") and k == 2:
                 it["output" if "output" in it else "content"] = "changed in transit"
             rows.append({{"type": "response_item", "payload": it}})
@@ -1061,8 +1064,6 @@ class Fire(Crossing):
         for i in range(4):
             rows += turn(f"t{i}", f"Ada asks {i}", f"Node answers {i}, key {SECRET}", tools=2)
         write_rollout(self.rollout, rows)
-        with self.rollout.open("a") as f:
-            f.write('{"type": "event_msg", "payload": {"type": "task_sta')   # still being written
         self.env["PATH"] = f"{r}/gitbin:" + self.env.get("PATH", os.environ["PATH"])
 
     def py(self, code, ok=True, env=None):
@@ -1223,6 +1224,11 @@ class Fire(Crossing):
         d = self.root / "arch/threads"; d.mkdir(parents=True)
         (d / ".gitignore").write_text("*\n!*.gz\n")                # ignores a probe, tracks the archive
         self.assertIn("is not ignored by git", self.fire())
+        (self.root / "rules").write_text("*\n")
+        (d / ".gitignore").unlink()
+        (d / ".gitignore").symlink_to(self.root / "rules")         # git doesn't follow it
+        self.assertIn("is not ignored by git", self.fire())
+        (d / ".gitignore").unlink()
         (d / ".gitignore").write_text("*\n")
         (d / "old.gz").write_bytes(b"x")
         git("add", "-f", "arch/threads/old.gz")                    # tracked already, so ignoring doesn't help
@@ -1283,6 +1289,14 @@ class Fire(Crossing):
         arch.chmod(0o755)
         self.assertIn("Rotated.", self.fire())
         self.assertEqual(arch.stat().st_mode & 0o777, 0o700)
+
+    def test_a_crossing_a_person_approved_leaves_no_message_behind_either(self):
+        for late in (json.dumps(event("response_item", message("user", "wait, one more thing"))) + "\n", '{"type": "event_msg", "payl'):
+            before = self.rollout.read_bytes()
+            self.assertIn("someone is using this window", self.fire(LATE=late))
+            self.assertFalse((self.root / "box/node/LINE").exists())
+            self.rollout.write_bytes(before)
+        self.assertIn("Rotated.", self.fire())
 
     def test_a_changed_conversation_stopped_again_and_again_fills_no_disk(self):
         for _ in range(5):

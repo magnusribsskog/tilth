@@ -59,6 +59,9 @@ operator = "the user"
 # effort = "medium"
 # key = "OPENAI_API_KEY"
 
+[memory]
+recall = false            # true: with each message, look for memory entries that belong with it (uses your Codex sign-in)
+
 [ripen]
 enabled = false           # true: a model condenses old exchanges (needs [models.writer] and a key)
 

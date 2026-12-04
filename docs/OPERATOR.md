@@ -98,6 +98,9 @@ twice. When you start it again with `tilth run resume <id>`, Tilth may try again
   line against the original. Both use the providers
   and keys in `[models]`, and `tilth doctor` prints what each one sends and
   to whom.
+- **Recall** sends the start of each message you send (1500 characters at most), and the ids, titles, tags
+  and relations in the memory file, to the model in `[models.recall]`: GPT-6 Luna through your own Codex
+  sign-in. It is off unless you set `[memory] recall = true`, and sends nothing while the file has no entries.
 - `tilth doctor` asks npm for the latest Codex version. `--offline` skips that.
 
 ## The archive, and your secrets

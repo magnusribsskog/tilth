@@ -38,6 +38,10 @@ DEFAULTS = {
         # false: it removes them, and the agent writes without asking. With no
         # paths.memory_org there is no memory file, and no rules either way.
         "gate": True,
+        # With each message, a model chooses entries that belong with it, and the agent is
+        # shown their titles (memory/recall.py). It sends the start of the message and the titles to
+        # that model, and uses your Codex sign-in and its quota: [models.recall]. Off unless you switch it on.
+        "recall": False,
     },
     "install": {
         # Absolute path of the command the hooks run, for an install that doesn't come
@@ -77,12 +81,14 @@ DEFAULTS = {
         "hard_mark": 0.8,                       # ... unless the window is past this share of its size
     },
     "models": {                                 # models.py: provider, model, effort, key per role.
-        # Used only with [ripen] on. `key` names a variable in paths.key_file; its
+        # The writer and the auditor are used only with [ripen] on. `key` names a variable in paths.key_file; its
         # value never appears here or in any log.
         "writer":  {"provider": "openai", "model": "gpt-6-luna", "effort": "medium",
                     "key": "OPENAI_API_KEY", "timeout": 900},                    # retries: openai only, 2
         "auditor": {"provider": "openai", "model": "gpt-6-luna", "effort": "low",
                     "key": "OPENAI_API_KEY", "timeout": 180},                    # ... and 0
+        # Used while [memory] recall is on and the memory file has entries. Your own Codex sign-in, no key.
+        "recall":  {"provider": "codex-cli", "model": "gpt-6-luna", "effort": "low", "key": "", "timeout": 60},
     },
     "paths": {
         "state":     "~/.tilth/state",          # carry.md, live.md, ledgers, switches
@@ -201,7 +207,7 @@ def tracked(d: Path) -> str | None:
     if held.returncode != 0 or held.stdout.strip():
         return f"{d} holds files git tracks"
     own = d / ".gitignore"
-    if own.is_file() and own.read_text() == "*\n":
+    if own.is_file() and not own.is_symlink() and own.read_text() == "*\n":
         return None
     r = ask("check-ignore", "-q", "--", str(d))
     return None if r.returncode == 0 else f"{d} is not ignored by git (check-ignore {r.returncode})"

@@ -1,8 +1,10 @@
-"""The model calls Tilth makes itself. There are none unless [ripen] is on.
+"""The model calls Tilth makes itself. The first two are for [ripen], which is off unless you
+switch it on. The third is on while the memory file has entries.
 
-Two roles, each a table under [models] in tilth.toml:
+Three roles, each a table under [models] in tilth.toml:
   writer   writes memory blocks and repairs lines the audit rejected
   auditor  checks each memory-block line against the verbatim record
+  recall   chooses the memory entries that belong with a message (memory/recall.py)
 
 Each role names {provider, model, effort, key, timeout}. Providers:
   openai      the Responses API. `key` is the NAME of the variable in the
@@ -31,7 +33,7 @@ from dataclasses import dataclass
 
 from tilth import config as tc
 
-ROLES = ("writer", "auditor")
+ROLES = ("writer", "auditor", "recall")
 # The reasoning efforts each provider accepts, and in MODEL_EFFORTS those of models known
 # to accept more. Add a model there to use more. For the Claude CLI, effort is optional.
 EFFORTS = {"openai": {"low", "medium", "high"}, "claude-cli": {"", "low", "medium", "high", "xhigh", "max"},
@@ -45,6 +47,7 @@ TIERS = {"codex-cli": {"fast", "flex"}}
 ROLE_TEXT = {   # what each role sends, for doctor
     "writer":  "old exchanges that leave the window, word for word",
     "auditor": "one line of a memory block at a time, with the exchanges it names",
+    "recall":  "the start of each message you send, with the titles and tags in the memory file",
 }
 
 
@@ -70,7 +73,7 @@ class ModelError(RuntimeError):
         return self.kind == "config"
 
 
-RETRIES = {"writer": 2, "auditor": 0}                        # of the openai provider, unless set
+RETRIES = {"writer": 2, "auditor": 0, "recall": 0}                        # of the openai provider, unless set
 
 
 def validate(role: str, s: dict) -> dict:
@@ -193,7 +196,8 @@ def _codex_cli(role, s, system, input) -> Result:
                  "browse, or execute commands.\n\n" + system)
     argv = ["codex", "exec", "--ephemeral", "--ignore-user-config",
             "--ignore-rules", "--disable", "hooks", "--disable", "shell_tool",
-            "--disable", "apps", "--sandbox", "read-only",
+            "--disable", "apps", "--disable", "plugins", "--sandbox", "read-only",
+            "-c", 'approval_policy="never"',
             "--skip-git-repo-check", "--model", s["model"],
             "-c", f"model_reasoning_effort={json.dumps(s['effort'])}",
             "-c", 'web_search="disabled"',

@@ -1,29 +1,54 @@
 # Tilth
 
-**Long Codex sessions that keep going when the context window fills, and keep what happened.**
+**Alignment control software for long-running Codex agents: a memory you approve, and context changes you can audit.**
 
-> **Experimental.** An outside review of 0.1.0 found four problems: notes shared between
-> projects, carried text with too much authority, an unlocked check of the new window, and
-> requests that were trusted too much. Two later reviews of the code found twenty more. All of
-> them are fixed. Tilth is still young, so look at what it does before you leave it running
-> unattended.
+An agent that works with you for months acts on its record of that time: what was decided, what
+went wrong, what you asked of it. When its context window is full, Codex normally summarises the
+conversation and goes on from the summary. Nobody reviews that step before the summary takes the
+conversation's place, and the next summary is made from it.
 
-A coding agent can only see so much text at once: its context window. One that
-works for hours fills it many times. Codex then summarises the conversation and
-starts again from the summary. You can't read that summary before it replaces
-everything, and you can't check it against what happened.
+Tilth puts the review in, and keeps the record checkable:
 
-Tilth moves the work to a new window instead, and builds that window from the old
-one by fixed rules. It calls this move a **crossing**. What the agent gets in the
-new window, from the top:
+- **Crossings you can audit.** When the window is full, Tilth builds the next one from the old one
+  by fixed rules, with no model rewriting it. It builds it twice, compares the results, checks them
+  against the old session, and only then switches. Every step is logged, the old session stays on
+  your disk, and you can go back.
+- **A memory with a gate.** The agent proposes what is worth remembering. You see the exact change,
+  and nothing is written unless you approve it.
+- **Recall**, when you switch it on. What you approved comes back when it matters. With each message, a
+  model looks for entries that belong with it, and points the agent to them by number. The agent reads
+  them itself. The start of the message (1500 characters at most) and the entries' titles, tags and
+  relations go to that model through your own Codex account, and count towards its limits.
 
-- its own notes, unchanged;
+One question, without the hint and with it:
+
+```
+You:     It's Friday and the release is ready. Should I ship it after lunch?
+
+without  Agent:  I'd wait until Monday morning. A Friday afternoon release leaves less time to catch
+                 and fix problems before the weekend.
+
+with     Agent:  (reads entry 1: Deploys on Fridays stop at noon, after the outage in March)
+                 No. The team agreed to stop Friday deploys at noon after the March outage, so ship
+                 before lunch or wait until Monday.
+```
+
+Tilth is companion software to the paper
+[*Alignment as Architecture*](https://doi.org/10.5281/zenodo.22755075), which proposes a way to govern AI
+agents that keep working with the same person for years. Tilth implements two of the mechanisms it
+proposes: a reviewed memory, and a handoff you can audit.
+
+## What crosses
+
+The new window has, from the top:
+
+- the agent's own notes, unchanged;
 - recent turns as they were, with long output cut;
 - earlier turns as what was said, plus one line per command;
 - in long sessions, the oldest exchanges as a date and their first words, or only
   a count.
 
-The old session is archived on your disk, and the agent can look things up in it.
+The agent can look up the rest in the old session.
 
 For example, an earlier turn in which the agent ran a test:
 
@@ -129,7 +154,7 @@ there with a message to carry on, and compacts that window as it normally would.
 Tilth also leaves a window to Codex when a crossing would free too little room, or
 when another crossing opened that window less than ten minutes ago.
 
-Standard crossings need no Tilth API key. Optional summaries use the models you configure.
+Crossings need no API key and call no model. Optional summaries of the oldest exchanges use the models you configure.
 [OPERATOR.md](docs/OPERATOR.md) has the details.
 
 ## What is kept on your disk
@@ -143,15 +168,20 @@ switch, and any that was interrupted during it.
 These files stay on your machine, outside your project repositories. Tilth never sets up a
 remote and never pushes. Backup is up to you.
 
-## The memory file
+## Memory and recall
 
-Tilth also keeps a plain text file of things worth remembering between sessions,
-`~/.tilth/memory/memory.org`. The agent proposes entries, and Codex shows you
-each one before it is written. The file as it was before each change is kept,
-compressed, in `~/.tilth/state/memory-history`.
+The memory is a plain text file, `~/.tilth/memory/memory.org`, with one entry per thing worth keeping.
+The agent proposes entries and changes, and Codex shows you each one before it is written. The file as
+it was before each change is kept, compressed, in `~/.tilth/state/memory-history`.
+
+To switch recall on, put `recall = true` under `[memory]` in `~/.codex/tilth.toml`. The start of each message
+you send, and the ids, titles, tags and relations in the file, then go to GPT-6 Luna through your own Codex
+sign-in. What it chooses is written to `recall.jsonl` in the session's folder.
 
 ## Limits
 
+- **Tilth is young.** Four outside reviews found problems in the versions before this one, and each was
+  fixed. Look at what it does before you leave it running unattended.
 - **`tilth run` is new.** It has been tested on Ubuntu 24.04 with Codex 0.174.0. The
   authors have used crossings in their own work since October 2026.
 - **Work in progress can be interrupted.** A full window stops the turn it fills in.
