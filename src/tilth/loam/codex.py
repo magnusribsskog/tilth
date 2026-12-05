@@ -454,7 +454,7 @@ def posttool() -> None:
     ev = hook_input()
     if not SWITCH.exists():
         return
-    said = "\n".join(filter(None, (recall.ready(STATE), question(find_rollout(ev)))))
+    said = "\n".join(filter(None, (recall.ready(ev, STATE), question(find_rollout(ev)))))
     if said:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": said}}))
 
@@ -542,7 +542,7 @@ def confirm() -> None:
             + (", and messages are delivered there" if SAY else "")
             + f". {OP}: to open it, {action}. Anything said here stays here.")
         return
-    if hint := recall.ready(STATE) or recall.ask(str(ev.get("prompt") or ""), STATE):
+    if hint := recall.ask(ev, STATE):
         notes.append(hint)
     failed = loam_rotate.unreported_failure(path.stem[-36:]) if path else None
     if failed:
