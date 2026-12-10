@@ -1,4 +1,4 @@
-# Running Tilth
+# Running Tilth for Codex
 
 For the person who installs it. [NODE.md](NODE.md) is the page for the agent.
 

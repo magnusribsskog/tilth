@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tilth"
 dynamic = ["version"]
-description = "Alignment control software for long-running OpenAI Codex agents: a memory you approve, and context changes you can audit."
+description = "Tilth for Codex. Alignment control software for long-running OpenAI Codex agents: a memory you approve, and context changes you can audit."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

@@ -1,4 +1,4 @@
-# Working with Tilth, for the agent
+# Working with Tilth for Codex: the agent's page
 
 This page is for the agent whose context window Tilth manages.
 

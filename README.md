@@ -1,4 +1,4 @@
-# Tilth
+# Tilth for Codex
 
 **Alignment control software for long-running Codex agents: a memory you approve, and context changes you can audit.**
 

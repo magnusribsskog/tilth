@@ -1,6 +1,6 @@
 # Commercial use
 
-Tilth is source-available under the PolyForm Noncommercial License 1.0.0
+Tilth for Codex is source-available under the PolyForm Noncommercial License 1.0.0
 (`LICENSE`). On top of that licence, the licensor grants the additional
 permission below. Nothing here narrows what `LICENSE` already allows.
 
