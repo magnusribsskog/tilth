@@ -1007,7 +1007,8 @@ def audit(out: Path) -> dict:
     if sha(out / "package.json") != b.get("digest"):
         reasons.append("package.json does not hash to the built digest")
     items = json.loads((out / "package.json").read_text())
-    head = items[0]["content"][0]["text"] if items and items[0].get("role") == "developer" else ""
+    from tilth.loam.codex_crossing import CodexCrossing
+    head = CodexCrossing.header_text(items)                  # decoding only; the checks below stay the audit's
     if not head.startswith(f"=== loam === nonce {meta['nonce']} "):
         reasons.append("the package does not open with this crossing's loam header")
     if not b.get("report", {}).get("fits"):
@@ -1447,19 +1448,10 @@ def _fire_frozen(lr, old, out, nonce, digest, deliveries_log, server, requested,
         items, extra = items + [tail["item"]], tail["toks"]
         tm.lap("tail_archive")
     was = lr.thread_context(old)
-    srv = server()                                                           # 6. the new window
-    tm.lap("server_start")
-    try:
-        t = srv.call("thread/start", {"cwd": was["cwd"]})["thread"]
-        new, new_path = t["id"], t.get("path")
-        tm.lap("thread_start")
-        srv.call("thread/inject_items", {"threadId": new, "items": items}, timeout=120)
-        tm.lap("inject")
-    finally:
-        srv.close()
-        tm.lap("server_close")
-    np_ = Path(new_path) if new_path else next(lr.CODEX_HOME.glob(f"sessions/**/rollout-*{new}.jsonl"), None)
-    why = read_back(np_, items, nonce) if np_ else "the new rollout is not on disk"
+    from tilth.loam.codex_crossing import CodexCrossing
+    host = CodexCrossing(lr)
+    new, new_path = host.deliver(server, items, was["cwd"], tm)              # 6. the new window
+    why = host.verify(host.rollout_of(new, new_path), items, nonce)          # package and tail, read back
     tm.lap("read_back")
     if why:                                                                  # 7. those bytes, verified
         lr.log(stage="failed", old=old, new=new, nonce=nonce, why=why)
@@ -1648,8 +1640,10 @@ def _sealed(inn: str) -> None:
         if not rec.get("absent") and int(os.stat(real).st_mtime) != rec["mtime"]:
             raise SystemExit(f"sealed build: {real} mtime differs from the snapshot")
 
+    from tilth.loam.codex_crossing import CodexCrossing
+    host = CodexCrossing(lr)                       # the module as prepared above: this build's clock and paths
     rollout = Path(meta["rollout"]["path"])
-    p = lr.plan(rollout)
+    p = host.plan(rollout)
     if not p["report"]["fits"]:
         raise SystemExit("sealed build: " + lr.show(p["report"]))
     if any(not e["done"] for e in p["aging"]):
@@ -1678,7 +1672,7 @@ def _sealed(inn: str) -> None:
         else:                                           # an older snapshot: every pointer line
             ptr = [pointer_item(named, lr.receipts(), lr.POINTER)] if named else []
         body = memory + ptr + p["items"][p["memory_n"]:]
-    items = lr.window(p, body, meta["nonce"], iso(as_of), meta["archive_name"], rollout)
+    items = host.render(p, body, meta["nonce"], iso(as_of), meta["archive_name"], rollout)
     header = lr.text_of(items[0]["content"])
     p["report"]["estimate"] += lr.toks(header) - lr.toks(header.rpartition(lr.PROVENANCE)[0])
     if refused:

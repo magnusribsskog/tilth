@@ -980,6 +980,8 @@ class Fake:
                     sel["pointers"] = [[k, "0" * 64] for k, _ in sel["pointers"][1:]]
                     sel["folded"] = sel.get("folded", [])[1:]
                     b.write_text(json.dumps(d))
+            if os.environ.get("NO_ROLLOUT"):          # Codex names no file, and none is written
+                return {{"thread": {{"id": NEW}}}}
             return {{"thread": {{"id": NEW, "path": str(path)}}}}
         assert method == "thread/inject_items", method
         rows = [{{"type": "session_meta", "payload": {{"id": NEW}}}},
@@ -993,7 +995,8 @@ class Fake:
             if os.environ.get("TAMPER") and k == 2:
                 it["output" if "output" in it else "content"] = "changed in transit"
             rows.append({{"type": "response_item", "payload": it}})
-        path.write_text("".join(json.dumps(r) + "\\n" for r in rows))
+        if not os.environ.get("NO_ROLLOUT"):
+            path.write_text("".join(json.dumps(r) + "\\n" for r in rows))
         return {{}}
     def close(self): pass
 real_append, real_write = lr._append, lr.write_atomic
@@ -1108,6 +1111,11 @@ class Fire(Crossing):
     def test_fire_refuses_a_window_that_differs_on_read_back(self):
         out = self.fire(TAMPER="1")
         self.assertIn("Not switched: item 2", out)
+        self.assertFalse((self.root / "box/node/LINE").exists())
+
+    def test_fire_refuses_when_the_new_rollout_is_nowhere(self):
+        out = self.fire(NO_ROLLOUT="1")
+        self.assertIn("Not switched: the new rollout is not on disk", out)
         self.assertFalse((self.root / "box/node/LINE").exists())
 
     def test_hold_verdict_refuses(self):

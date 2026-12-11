@@ -339,20 +339,11 @@ def _missing_packaging_prerequisite():
     return ""
 
 
-def _local_backend():
-    """True if this interpreter already has the build backend pyproject.toml asks for."""
-    try:
-        import setuptools
-        return tuple(int(x) for x in setuptools.__version__.split(".")[:2]) >= (69, 0)
-    except Exception:
-        return False
-
-
 class BuiltPackage(unittest.TestCase):
     """The root install spec: a wheel built from the candidate tree at the repository root
     installs into a fresh environment and runs away from this checkout.
 
-    Missing prerequisites (pip, venv, a reachable build backend) skip, unless
+    Missing prerequisites (pip, venv, a reachable package index) skip, unless
     TILTH_REQUIRE_PACKAGING=1, which makes them fail: set it where the release is checked.
     A build or install that fails with its prerequisites present is a failure."""
 
@@ -362,6 +353,9 @@ class BuiltPackage(unittest.TestCase):
         self.skipTest(missing)
 
     def test_a_built_wheel_installs_and_runs_outside_the_checkout(self):
+        # As a stranger's pip runs: none of this suite's PYTHONPATH (the runner's guard, src), which
+        # would put this machine's own setuptools in front of the isolated build's.
+        clean = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
         missing = _missing_packaging_prerequisite()
         if missing:
             self.prerequisite(missing)
@@ -371,23 +365,28 @@ class BuiltPackage(unittest.TestCase):
             tree = t / "tree"
             shutil.copytree(ROOT, tree, ignore=shutil.ignore_patterns(
                 ".git", "__pycache__", "*.egg-info", "build", "dist", ".pytest_cache"))
-            build = [sys.executable, "-m", "pip", "wheel", "--no-deps", "-w", str(t / "wheels")]
-            if _local_backend():
-                build.append("--no-build-isolation")
-            else:                                   # an isolated build fetches the backend: is it reachable?
-                probe = subprocess.run([sys.executable, "-m", "pip", "download", "--no-deps", "-q",
-                                        "-d", str(t / "probe"), "setuptools>=69"],
-                                       capture_output=True, text=True, timeout=300)
-                if probe.returncode:
-                    self.prerequisite("the build backend (setuptools>=69) is neither installed nor reachable")
-            b = subprocess.run([*build, str(tree)], capture_output=True, text=True, timeout=900)
+            # An ordinary isolated build, so pip installs exactly what the candidate's
+            # build-system.requires declares. pip runs from a venv of its own with -I, which
+            # ignores PYTHONPATH: this suite's live-install guard reaches children through a
+            # sitecustomize on PYTHONPATH, and inside pip it would displace the sitecustomize
+            # pip's isolation depends on.
+            benv = t / "build-env"
+            subprocess.run([sys.executable, "-m", "venv", str(benv)], check=True, timeout=300, env=clean)
+            bpip = [str(benv / "bin" / "python"), "-I", "-m", "pip"]
+            index = subprocess.run([*bpip, "download", "--no-deps", "-q", "-d", str(t / "probe"), "setuptools"],
+                                   capture_output=True, text=True, timeout=300, env=clean)
+            if index.returncode:                    # the prerequisite, checked on its own
+                self.prerequisite("the package index is not reachable for the build requirements: "
+                                  + (index.stderr.strip().splitlines() or ["?"])[-1])
+            b = subprocess.run([*bpip, "wheel", "--no-deps", "-w", str(t / "wheels"), str(tree)],
+                               capture_output=True, text=True, timeout=900, env=clean)
             self.assertEqual(b.returncode, 0, "building the wheel failed:\n" + b.stderr[-2000:])
             venv = t / "venv"
-            subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, timeout=300)
+            subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, timeout=300, env=clean)
             py = venv / "bin" / "python"
             wheel = next((t / "wheels").glob("tilth-*.whl"))
             i = subprocess.run([str(py), "-m", "pip", "install", "--no-deps", "--no-index", str(wheel)],
-                               capture_output=True, text=True, timeout=600)
+                               capture_output=True, text=True, timeout=600, env=clean)
             self.assertEqual(i.returncode, 0, "installing the wheel failed:\n" + i.stderr[-2000:])
             env = {"PATH": f"{venv / 'bin'}{os.pathsep}{os.environ['PATH']}", "HOME": str(t / "home"),
                    "CODEX_HOME": str(t / "codex"), "TILTH_OFFLINE": "1"}
