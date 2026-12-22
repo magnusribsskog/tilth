@@ -280,7 +280,7 @@ class SmallerFindings(unittest.TestCase):
                  patch.object(tc, "path", side_effect=lambda k: org if k == "memory_org" else (root / k if k in ("state", "archive") else None)), \
                  patch.object(models, "flow", return_value=[]), \
                  redirect_stdout(buf):
-                doctor.main([])
+                doctor.main(["--offline"])   # what it reads here is the memory file, never the network
             self.assertNotIn("the memory file has no entries yet", buf.getvalue())
 
     def test_models_key_value_accepts_shell_export_syntax(self):
