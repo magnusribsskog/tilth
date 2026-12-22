@@ -124,7 +124,7 @@ def key_value(role: str, s: dict) -> str:
         raise fail(f"key_file {tc.show(f)} is readable by others: chmod 600 {tc.show(f)}")
     for line in f.read_text().splitlines():
         name, _, v = line.partition("=")
-        if name.strip() == s["key"]:
+        if name.strip().removeprefix("export ").strip() == s["key"]:
             v = v.strip().strip('"').strip("'")
             if v:
                 return v

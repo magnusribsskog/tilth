@@ -139,8 +139,10 @@ class MemoryWriteFindings(unittest.TestCase):
     def test_memory_add_rejects_multiline_title_injection(self):
         # src/tilth/memory/memory-write.el:135-140 interpolates title verbatim with newlines
         evil_title = "Legit title\n* [999] Injected entry\n  :PROPERTIES:\n  :CATEGORY: hacked\n  :END:\n\n  Injected"
+        before = self.org.read_text()
         r = self.run_write("add", evil_title, "test", "kw", "--body", "Normal body.")
-        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        self.assertIn("The title must be one line", r.stderr)       # refused, not mended: the person approved this text
+        self.assertEqual(self.org.read_text(), before)
         with patch.object(mem_ops, "MEMORY_ORG", self.org):
             ids = [e["id"] for e in mem_ops.entries()]
         self.assertNotIn(999, ids, f"newline in title injected fake entry [999]: {ids}")
@@ -161,6 +163,18 @@ class MemoryWriteFindings(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr[-800:])
         text = self.org.read_text()
         self.assertNotIn("Old prose that must be replaced.", text, "old prose after body Relations: leaked into update")
+
+    def test_memory_update_keeps_relations_that_have_text_below_them(self):
+        # A stricter rule for where the block starts would have taken these relations away with the old body.
+        block = "  Relations:\n  - [1] Legacy without keywords  (extends)\n\n  A note written under the relations.\n"
+        self.org.write_text(self.org.read_text().replace("  Relations:\n  Old prose that must be replaced.\n", "\n" + block))
+        args = ("update", "2", "--category", "test", "--keywords", "alpha", "--body", "Brand new body.")
+        r = self.run_write(*args, "--review", self.run_review(*args))
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        text = self.org.read_text()
+        self.assertIn(block, text)
+        self.assertIn("  Brand new body.\n", text)
+        self.assertNotIn("Intro line.", text)
 
     def test_memory_failed_write_does_not_leak_orphan_history_backup(self):
         # src/tilth/memory/memory-write.el:108-121 backs up before running fn and never cleans up on error

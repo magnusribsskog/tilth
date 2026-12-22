@@ -132,11 +132,10 @@ def private_copy(path: Path, name: str) -> Path:
     target = root / name
     if target.exists():
         raise RuntimeError(f"recovery artifact already exists: {target}")
-    with path.open("rb") as source, target.open("xb") as dest:
+    with path.open("rb") as source, open(target, "xb", opener=loam.tc.owner_only) as dest:
         shutil.copyfileobj(source, dest)
         dest.flush()
         os.fsync(dest.fileno())
-    target.chmod(0o600)
     return target
 
 
@@ -209,8 +208,8 @@ def apply(path: Path, socket: Path, want: str) -> dict:
         loam.tc.untracked(loam.STATE, "it holds a copy of your session")
         raw = private_copy(path, f"{thread}-{nonce}.jsonl")
         item_source = raw.with_suffix(".items.json")
-        item_source.write_text(json.dumps(original))
-        item_source.chmod(0o600)
+        with open(item_source, "x", opener=loam.tc.owner_only) as f:
+            f.write(json.dumps(original))
         if digest(path) != original_hash or loam.turn_open(path):
             raise RuntimeError("source changed during backup")
         archived, redactions = loam.archive(path)

@@ -1198,16 +1198,24 @@ def show(r: dict) -> str:
 
 # ---------------------------------------------------------------- archive
 
-# What is filtered is mostly raw JSON, where a line break is the two characters \n. So a key may also start right after
-# an escape (\n, \t, \u0000) or a terminal colour (\u001b[32m), all of which end in a letter or a digit.
-STARTS = (r"(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=\\u[0-9a-fA-F]{4})"
-          r"|(?<=\[m)|(?<=[\[;][0-9]m)|(?<=[\[;][0-9]{2}m)|(?<=[\[;][0-9]{3}m))")
 SECRET = re.compile(
-    STARTS + r"(sk-(?:proj-|ant-|svcacct-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}"
+    r"sk-(?:proj-|ant-|svcacct-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}"
     r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35}"
-    r"|glpat-[A-Za-z0-9_-]{20,})")
-BEARER = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]{24,}", re.I)
-PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)
+    r"|glpat-[A-Za-z0-9_-]{20,}")
+# A key starts a word ("task-..." holds no key). It may also stand right behind something that ends in a letter or a digit
+# without being part of the word: a terminal code (a colour, "erase line"), as the character itself or written out; an escaped
+# line break; or %0A in an address. Looked at only once something has the shape of a key: from every character it is slow.
+STARTS = re.compile(r"(?:^|[^A-Za-z0-9]|\\[nrtbf]|\\u[0-9a-fA-F]{4}|%[0-9a-fA-F]{2}"
+                    r"|(?:\x1b|\\(?:u001[bB]|x1[bB]|033|e))\[[0-?]*[ -/]*[@-~])$")
+BEARER = re.compile(r"(Bearer(?:\s|\\+[nrt]|%20)+)[A-Za-z0-9._~+/=-]{24,}", re.I)
+# A whole private key; or, if its end was cut off, the lines of it that are there.
+PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:.*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
+                 r"|(?:(?:\s|\\+[nr])+(?:[A-Za-z-]+: [^\n\\]*|[A-Za-z0-9+/=]{16,}))*)", re.S)
+# What each kind has in it, looked for first: finding plain text is many times faster than any pattern.
+KEY_MARKS = ("sk-", "AKIA", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-", "AIza", "glpat-")
+BEARER_MARKS = ("earer", "EARER")
+PEM_MARKS = ("PRIVATE KEY",)
+TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')         # one string in a line of JSON
 ENV_FILES = tc.paths("secret_files")   # values found here are redacted from archives
 
 
@@ -1228,18 +1236,102 @@ def known_values() -> list[str]:
     return sorted(set(vals), key=len, reverse=True)
 
 
-def redact(s: str, vals: list[str]) -> tuple[str, int]:
+def value_forms(vals: list[str]) -> list[str]:
+    """Each value as it is and as JSON writes it, up to three times over (output that quotes output), the longest first."""
+    forms = set()
+    for v in vals:
+        for ascii_only in (True, False):
+            f = v
+            for _ in range(4):
+                forms.add(f)
+                f = json.dumps(f, ensure_ascii=ascii_only)[1:-1]
+        forms.add(v.replace("/", "\\/"))                        # some writers of JSON do that too
+    return sorted(forms, key=len, reverse=True)
+
+
+def _has(s: str, marks) -> bool:
+    return any(m in s for m in marks)
+
+
+def _redact_keys(s: str) -> tuple[str, int]:
+    out, done, at, n = [], 0, 0, 0
+    while m := SECRET.search(s, at):
+        k = m.start()
+        if STARTS.search(s[max(0, k - 48):k]):
+            out += [s[done:k], m.group(0)[:4], "[loam:redacted]"]
+            done = at = m.end()
+            n += 1
+        else:
+            at = k + 1                                           # a real key may begin inside what looked like one
+    return ("".join(out) + s[done:], n) if n else (s, 0)
+
+
+def _redact_text(s: str, forms: list[str]) -> tuple[str, int]:
     n = 0
-    # Each value as it is, and as JSON writes it, the longest first.
-    forms = {f for v in vals for f in (v, json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1])}
-    for v in sorted(forms, key=len, reverse=True):
-        if v in s:
-            n += s.count(v)
-            s = s.replace(v, "[loam:redacted]")
-    s, a = SECRET.subn(lambda m: m.group(0)[:4] + "[loam:redacted]", s)
-    s, b = BEARER.subn(r"\1[loam:redacted]", s)
-    s, c = PEM.subn("[loam:redacted private key]", s)
-    return s, n + a + b + c
+    for f in forms:
+        if f in s:
+            n += s.count(f)
+            s = s.replace(f, "[loam:redacted]")
+    if _has(s, KEY_MARKS):
+        s, k = _redact_keys(s)
+        n += k
+    if _has(s, BEARER_MARKS):
+        s, k = BEARER.subn(r"\1[loam:redacted]", s)
+        n += k
+    if _has(s, PEM_MARKS):
+        s, k = PEM.subn("[loam:redacted private key]", s)
+        n += k
+    return s, n
+
+
+def _redact_json(line: str, forms: list[str]) -> tuple[str, int]:
+    """One line of JSON: every string in it is read, cleaned, and written back only if something was found."""
+    n = 0
+
+    def clean(m):
+        nonlocal n
+        text, k = _redact_text(json.loads(m.group(0), strict=False), forms)
+        if not k:
+            return m.group(0)
+        n += k
+        return json.dumps(text, ensure_ascii="\\u" in m.group(0))
+    return TOKEN.sub(clean, line), n
+
+
+def redact(s: str, vals: list[str]) -> tuple[str, int]:
+    """s without the secrets we recognise, and how many there were. A line of JSON stays valid JSON, and a line without
+    a secret stays exactly as it was. Text that isn't JSON is cleaned as it stands, a run of lines at a time."""
+    forms = value_forms(vals)
+    if not any(f in s for f in forms):
+        forms = []
+    out, plain, n = [], [], 0
+
+    def flush():
+        nonlocal n
+        if plain:
+            text, k = _redact_text("\n".join(plain), forms)
+            out.append(text)
+            plain.clear()
+            n += k
+    for line in s.split("\n"):
+        if line[:1] in ("{", "["):
+            if not _has(line, KEY_MARKS + BEARER_MARKS + PEM_MARKS) and not _has(line, forms):
+                flush()
+                out.append(line)
+                continue
+            try:
+                json.loads(line, strict=False)
+            except ValueError:
+                plain.append(line)
+                continue
+            flush()
+            line, k = _redact_json(line, forms)
+            out.append(line)
+            n += k
+        else:
+            plain.append(line)
+    flush()
+    return "\n".join(out), n
 
 
 def archive_dir() -> None:
@@ -1258,7 +1350,7 @@ def archive(path: Path) -> tuple[Path, int]:
         dest = ARCHIVE / f"{path.name}.part{k}.gz"
     body, hits = redact(path.read_text(), known_values())
     tmp = dest.with_suffix(".tmp")
-    with gzip.open(tmp, "wt", compresslevel=9) as f:
+    with open(tmp, "xb", opener=tc.owner_only) as raw, gzip.open(raw, "wt", compresslevel=9) as f:
         f.write(body)
     os.replace(tmp, dest)
     return dest, hits
@@ -1684,6 +1776,7 @@ def approve(deliveries_log, who: str, want: tuple[str, str] | None = None, check
     except Exception as e:  # say so, whatever went wrong
         out = f"Not switched: {e!r}. The current thread is unchanged."
     if not out.startswith("Rotated"):
+        (MAILBOX / ".hold").unlink(missing_ok=True)                 # nothing was switched, so nothing waits
         log(stage="request-failed", old=req["thread"], why=out)
     return out
 

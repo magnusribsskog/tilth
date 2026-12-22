@@ -96,7 +96,9 @@ def ready(event: dict, folder: Path) -> str:
 
 def look(message: str, folder: Path, found: Path) -> None:
     from tilth import models
+    from tilth.loam import rotate
     from tilth.memory import ops
+    message, _ = rotate.redact(message, rotate.known_values())               # a key typed by mistake goes no further than it has to
     entries = {e["id"]: e for e in ops.entries()}
     seen = [i for row in _rows(folder) for i in row.get("ids", [])][-AGAIN:]
     _note(folder, ids=[])                                                    # counted before it is paid for

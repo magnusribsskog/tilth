@@ -70,7 +70,12 @@ merely old.
 Point must be on/after the heading."
   (save-excursion
     (org-back-to-heading t)
-    (let ((end (save-excursion (outline-next-heading) (point))))
+    ;; Only the drawer: a line of the text can look like a property too.
+    (let ((end (save-excursion
+                 (let ((next (save-excursion (outline-next-heading) (point))))
+                   (unless (re-search-forward "^[ \t]*:END:[ \t]*$" next t)
+                     (error "No :PROPERTIES: drawer in entry — cannot set :%s:" key))
+                   (point)))))
       ;; [ \t], not [[:space:]]: in org-mode [[:space:]] matches newline, so a
       ;; bare ":KEYWORDS:" would let the match run on and overwrite the next line.
       (cond
@@ -115,15 +120,24 @@ The file as it was before is kept, compressed, if FN changed anything."
     (with-current-buffer buf
       (org-mode)
       (let ((before (buffer-string)))
-        (funcall fn)
+        (condition-case problem (funcall fn)
+          (error (delete-file copy)                    ; nothing was written, so there is nothing earlier to keep
+                 (signal (car problem) (cdr problem))))
         (if (equal before (buffer-string))
             (delete-file copy)
           (let ((make-backup-files nil)) (save-buffer)))))))
 
 ;;; --- public write API ---
 
+(defun memory--one-line (what s)
+  "S, or an error if it has a line break: the rest would become lines, or an entry, of its own.
+Refused and not mended, so that what is written is what the person approved."
+  (when (and s (string-match-p "[\n\r]" s)) (error "The %s must be one line" what))
+  s)
+
 (defun memory-add (title category keywords-str content)
   "Append a new entry. Returns the new id."
+  (memory--one-line "title" title) (memory--one-line "category" category) (memory--one-line "keywords" keywords-str)
   (let ((new-id (1+ (memory--max-id)))
         (today  (memory--today)))
     (memory--commit
@@ -151,6 +165,7 @@ CONTENT nil = leave body, only touch props. Optionally set CATEGORY / KEYWORDS-S
 
 TITLE is supported so a misleading or outdated heading can be corrected through
 the same gate as its body rather than requiring a direct edit to memory.org."
+  (memory--one-line "title" title) (memory--one-line "category" category) (memory--one-line "keywords" keywords-str)
   (memory--commit
    (lambda ()
      (memory--goto-entry id)
@@ -167,10 +182,12 @@ the same gate as its body rather than requiring a direct edit to memory.org."
        (let* ((body-start (point))
               (next (save-excursion (outline-next-heading) (point)))
               (rel-start (save-excursion
-                           (goto-char body-start)
-                           (if (re-search-forward "^[[:space:]]*Relations:[[:space:]]*$" next t)  ; as memory--split-relations shows it
-                               (line-beginning-position)
-                             next))))
+                           (save-restriction          ; as memory--split-relations shows it
+                             (narrow-to-region body-start next)
+                             (goto-char body-start)
+                             (if (re-search-forward memory--relations-re nil t)
+                                 (match-beginning 0)
+                               next)))))
          (delete-region body-start rel-start)
          (goto-char body-start)
          (if (= rel-start next)
@@ -180,6 +197,7 @@ the same gate as its body rather than requiring a direct edit to memory.org."
 
 (defun memory-tag (id new-kw-str)
   "Merge NEW-KW-STR into entry ID's keywords (de-duped, sorted), bump UPDATED."
+  (memory--one-line "keywords" new-kw-str)
   (memory--commit
    (lambda ()
      (memory--goto-entry id)
@@ -191,6 +209,7 @@ the same gate as its body rather than requiring a direct edit to memory.org."
 
 (defun memory-relate (from-id to-id type &optional comment)
   "Add relation FROM-ID -> TO-ID (TYPE, optional COMMENT) to FROM-ID's Relations block."
+  (memory--one-line "type" type) (memory--one-line "comment" comment)
   (let ((to-title (plist-get (memory-get to-id) :title)))
     (unless to-title (error "Target entry [%d] not found" to-id))
     (memory--commit
@@ -202,7 +221,9 @@ the same gate as its body rather than requiring a direct edit to memory.org."
               (rel-line (format "  - [%d] %s  (%s%s)" to-id to-title type
                                 (if (and comment (not (string-empty-p comment)))
                                     (format " — %s" comment) ""))))
-         (if (re-search-forward "^[[:space:]]*Relations:[[:space:]]*$" next t)
+         (if (save-restriction
+               (narrow-to-region (point) next)
+               (and (re-search-forward memory--relations-re nil t) (goto-char (match-beginning 0))))
              (progn                                   ; append after existing relation lines
                (forward-line 1)
                (while (and (< (point) next)

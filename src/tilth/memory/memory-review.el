@@ -35,12 +35,17 @@
   "Drop the two-space export indent from each line of S."
   (mapconcat (lambda (l) (string-remove-prefix "  " l)) (split-string s "\n") "\n"))
 
+(defconst memory--relations-re
+  "^[ \t]*Relations:[ \t]*\\(?:\n[ \t]*\\)*\\(?:\n[ \t]*-[ \t]*\\[[0-9]+\\]\\|\\'\\)"
+  "Where an entry's Relations block starts: a line that is only `Relations:', with a relation
+(or nothing more) after it. A sentence that ends in `Relations:' on a line of its own is text.")
+
 (defun memory--split-relations (content)
   "(BODY . RELATIONS) of an entry's CONTENT; RELATIONS is nil when there are none.
-The Relations block is the one memory-update preserves: from a line that is
-only `Relations:' to the end of the entry."
+The Relations block is the one memory-update preserves: from where
+`memory--relations-re' matches to the end of the entry."
   (let ((c (memory--dedent (string-trim content))))
-    (if (string-match "^[[:space:]]*Relations:[[:space:]]*$" c)
+    (if (string-match memory--relations-re c)
         (cons (string-trim (substring c 0 (match-beginning 0)))
               (string-trim (substring c (match-beginning 0))))
       (cons (string-trim c) nil))))

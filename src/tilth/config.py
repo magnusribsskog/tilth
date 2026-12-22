@@ -178,6 +178,11 @@ def loam_mode() -> str:
     return v
 
 
+def owner_only(path, flags) -> int:
+    """For open(..., opener=owner_only): a new file that only its owner can read, from its first byte."""
+    return os.open(path, flags, 0o600)
+
+
 def private_dir(d: Path) -> Path:
     """Make a folder for session text: only its owner can read it, and its .gitignore tells
     git to ignore all of it, so a repository around it (a home folder kept in git) never

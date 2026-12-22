@@ -220,7 +220,8 @@ def init(apply: bool) -> int:
     ours = [l for l in have.splitlines()
             if (not gated and (l in current or stale(l))) or (gated and stale(l) and l not in current)]
     kept = "".join(l + "\n" for l in have.splitlines() if l not in ours) if ours else have
-    missing = [r for r in rules() if r not in kept] if gated else []
+    active = {l.strip() for l in kept.splitlines()}                # a rule behind a # is not a rule
+    missing = [r for r in rules() if r not in active] if gated else []
     if ours or missing:
         text = kept + ("" if not kept or kept.endswith("\n") else "\n") + "".join(m + "\n" for m in missing)
         what = []
