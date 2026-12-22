@@ -35,14 +35,15 @@ with     Agent:  (reads entry 1: Deploys on Fridays stop at noon, after the outa
 
 Tilth is companion software to the paper
 [*Alignment as Architecture*](https://doi.org/10.5281/zenodo.22755075), which proposes a way to govern AI
-agents that keep working with the same person for years. Tilth implements two of the mechanisms it
-proposes: a reviewed memory, and a handoff you can audit.
+agents that keep working with the same person for years. Tilth is the paper's instrument for the
+record such an agent builds: a memory a person reviews, and handoffs you can audit.
 
 ## What crosses
 
 The new window has, from the top:
 
-- the agent's own notes, unchanged;
+- the agent's own notes, unchanged: two files it keeps for itself, on what it is doing and
+  what it has promised ([its page](docs/NODE.md) explains them);
 - recent turns as they were, with long output cut;
 - earlier turns as what was said, plus one line per command;
 - in long sessions, the oldest exchanges as a date and their first words, or only
@@ -80,9 +81,11 @@ When you close Codex, Tilth prints the line that takes you back to the session:
 
 ## Install
 
-You need Linux (or WSL 2) and [Codex](https://github.com/openai/codex), signed in.
+You need Linux (or WSL 2) and [Codex](https://github.com/openai/codex), signed in. Crossings are
+tested up to Codex 0.174.0. With a newer one `tilth doctor` says UNVERIFIED, and Tilth still checks
+every crossing before it switches.
 `/usr/bin/python3` must be Python 3.11 or newer, because Tilth's sandbox uses that
-one. On Ubuntu 24.04:
+one. Emacs is there to write the memory file; you never have to open it. On Ubuntu 24.04:
 
 ```sh
 sudo apt install -y --no-install-recommends pipx git bubblewrap emacs-nox
@@ -106,6 +109,21 @@ fi
 tilth init            # shows what it would change in ~/.codex, and changes nothing
 tilth init --apply    # does it, and keeps backups
 tilth doctor          # says what works and what is missing
+```
+
+Then tell the agent what it has. Without this it can still cross, but nobody has told it about
+its notes or its memory. Save its page:
+
+```sh
+mkdir -p ~/.tilth && curl -fsSL -o ~/.tilth/NODE.md \
+  https://raw.githubusercontent.com/magnusribsskog/tilth/v0.2.0/docs/NODE.md
+```
+
+and put this in `~/.codex/tilth.toml`, so that it is read at every start:
+
+```toml
+[paths]
+entry = "~/.tilth/NODE.md"
 ```
 
 You can also give Codex this page and ask it to install Tilth. A small model is
