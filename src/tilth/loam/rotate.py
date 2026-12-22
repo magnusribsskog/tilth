@@ -1198,11 +1198,15 @@ def show(r: dict) -> str:
 
 # ---------------------------------------------------------------- archive
 
+# What is filtered is mostly raw JSON, where a line break is the two characters \n. So a key may also start right after
+# an escape (\n, \t, \u0000) or a terminal colour (\u001b[32m), all of which end in a letter or a digit.
+STARTS = (r"(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=\\u[0-9a-fA-F]{4})"
+          r"|(?<=\[m)|(?<=[\[;][0-9]m)|(?<=[\[;][0-9]{2}m)|(?<=[\[;][0-9]{3}m))")
 SECRET = re.compile(
-    r"(?<![A-Za-z0-9])(sk-(?:proj-|ant-|svcacct-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}"
+    STARTS + r"(sk-(?:proj-|ant-|svcacct-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}"
     r"|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35}"
     r"|glpat-[A-Za-z0-9_-]{20,})")
-BEARER = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]{24,}")
+BEARER = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]{24,}", re.I)
 PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S)
 ENV_FILES = tc.paths("secret_files")   # values found here are redacted from archives
 
@@ -1213,9 +1217,12 @@ def known_values() -> list[str]:
         try:
             for l in f.read_text().splitlines():
                 if "=" in l and not l.lstrip().startswith("#"):
-                    v = l.split("=", 1)[1].strip().strip("'\"")
-                    if len(v) >= 16:
-                        vals.append(v)
+                    v = l.split("=", 1)[1].strip()
+                    quoted = re.match(r"""(['"])(.*?)\1\s*(?:#.*)?$""", v)
+                    # The value without the comment behind it, and as it was always read: one too many hides nothing less.
+                    for one in {v.strip("'\""), quoted.group(2) if quoted else re.split(r"\s#", v, maxsplit=1)[0].strip().strip("'\"")}:
+                        if len(one) >= 16:
+                            vals.append(one)
         except OSError:
             pass
     return sorted(set(vals), key=len, reverse=True)
@@ -1223,7 +1230,9 @@ def known_values() -> list[str]:
 
 def redact(s: str, vals: list[str]) -> tuple[str, int]:
     n = 0
-    for v in vals:
+    # Each value as it is, and as JSON writes it, the longest first.
+    forms = {f for v in vals for f in (v, json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1])}
+    for v in sorted(forms, key=len, reverse=True):
         if v in s:
             n += s.count(v)
             s = s.replace(v, "[loam:redacted]")
