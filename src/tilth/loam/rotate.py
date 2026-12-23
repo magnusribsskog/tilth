@@ -1213,9 +1213,11 @@ PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:.*?-----END [
                  r"|(?:(?:\s|\\+[nr])+(?:[A-Za-z-]+: [^\n\\]*|[A-Za-z0-9+/=]{16,}))*)", re.S)
 # What each kind has in it, looked for first: finding plain text is many times faster than any pattern.
 KEY_MARKS = ("sk-", "AKIA", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-", "AIza", "glpat-")
-BEARER_MARKS = ("earer", "EARER")
 PEM_MARKS = ("PRIVATE KEY",)
 TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')         # one string in a line of JSON
+# An ordinary character written as its number, "\\u002d" for "-": in JSON quoted inside text, or in a line that was cut off.
+# Not the quote and not the backslash: a line that has them written out would mean something else without.
+WRITTEN_OUT = re.compile(r"\\+u00(2[013-9a-fA-F]|[346][0-9a-fA-F]|5[0-9abdefABDEF]|7[0-9a-eA-E])")
 ENV_FILES = tc.paths("secret_files")   # values found here are redacted from archives
 
 
@@ -1266,7 +1268,31 @@ def _redact_keys(s: str) -> tuple[str, int]:
     return ("".join(out) + s[done:], n) if n else (s, 0)
 
 
+def _redact_bearer(s: str) -> tuple[str, int]:
+    n = 0
+
+    def clean(m):
+        nonlocal n
+        if not STARTS.search(s[max(0, m.start() - 48):m.start()]):
+            return m.group(0)                                    # "torchbearer ..."
+        n += 1
+        return m.group(1) + "[loam:redacted]"
+    out = BEARER.sub(clean, s)
+    return out, n
+
+
 def _redact_text(s: str, forms: list[str]) -> tuple[str, int]:
+    """s without its secrets. What is left is read once more with its written-out characters in plain, and that
+    reading is kept only if it held another one."""
+    out, n = _redact_as_it_stands(s, forms)
+    if WRITTEN_OUT.search(out):
+        read, k = _redact_as_it_stands(WRITTEN_OUT.sub(lambda m: chr(int(m.group(1), 16)), out), forms)
+        if k:
+            return read, n + k
+    return out, n
+
+
+def _redact_as_it_stands(s: str, forms: list[str]) -> tuple[str, int]:
     n = 0
     for f in forms:
         if f in s:
@@ -1275,8 +1301,8 @@ def _redact_text(s: str, forms: list[str]) -> tuple[str, int]:
     if _has(s, KEY_MARKS):
         s, k = _redact_keys(s)
         n += k
-    if _has(s, BEARER_MARKS):
-        s, k = BEARER.subn(r"\1[loam:redacted]", s)
+    if "bearer" in s.lower():
+        s, k = _redact_bearer(s)
         n += k
     if _has(s, PEM_MARKS):
         s, k = PEM.subn("[loam:redacted private key]", s)
@@ -1302,7 +1328,7 @@ def redact(s: str, vals: list[str]) -> tuple[str, int]:
     """s without the secrets we recognise, and how many there were. A line of JSON stays valid JSON, and a line without
     a secret stays exactly as it was. Text that isn't JSON is cleaned as it stands, a run of lines at a time."""
     forms = value_forms(vals)
-    if not any(f in s for f in forms):
+    if "\\u" not in s and not any(f in s for f in forms):
         forms = []
     out, plain, n = [], [], 0
 
@@ -1314,8 +1340,10 @@ def redact(s: str, vals: list[str]) -> tuple[str, int]:
             plain.clear()
             n += k
     for line in s.split("\n"):
-        if line[:1] in ("{", "["):
-            if not _has(line, KEY_MARKS + BEARER_MARKS + PEM_MARKS) and not _has(line, forms):
+        if line.lstrip()[:1] in ("{", "["):
+            # Nothing can be ruled out before the line is read if any of its characters are written as numbers.
+            if ("\\u" not in line and not _has(line, KEY_MARKS + PEM_MARKS) and "bearer" not in line.lower()
+                    and not _has(line, forms)):
                 flush()
                 out.append(line)
                 continue

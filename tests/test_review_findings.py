@@ -4,6 +4,7 @@ plus every other finding from the 2026-12-19 Tilth cold review.
 Every test asserts the desired behavior and fails against Tilth 9b5aaae + tilth-redact."""
 import io
 import json
+import re
 import os
 import shutil
 import stat
@@ -55,6 +56,40 @@ class RedactBypasses(unittest.TestCase):
         for sep in ("\t", "\n"):
             with self.subTest(sep=repr(sep)):
                 self.assertRedacted(f"Authorization: Bearer{sep}{FAKE_TOK}", FAKE_TOK)
+
+    def test_redact_reads_characters_written_as_numbers(self):
+        # Sophie: the search for signs of a secret came before the line was read
+        value = "one&two" * 4
+        for name, line, secret in (
+                ("a dash in a key", json_row(FAKE_SK).replace("-", "\\u002d", 1), FAKE_SK),
+                ("every dash", json_row(FAKE_SK).replace("-", "\\u002D"), FAKE_SK),
+                ("a known value", json_row(value).replace("&", "\\u0026"), value),
+                ("behind a space", "  " + json_row(value).replace("&", "\\u0026"), value),
+                ("a letter of Bearer", json_row(f"Bearer {FAKE_TOK}").replace("B", "\\u0042", 1), FAKE_TOK),
+                ("quoted twice", json_row(json_row(FAKE_SK).replace("-", "\\u002d")), FAKE_SK),
+                ("a line cut off", json_row(FAKE_SK).replace("-", "\\u002d")[:-2], FAKE_SK),
+                ("two kinds in one string", json_row(f"{FAKE_GHP} and " + FAKE_SK.replace("-", "\\u002d")), FAKE_SK)):
+            with self.subTest(name):
+                body, hits = rotate.redact(line, [value])
+                self.assertGreaterEqual(hits, 1)
+                plain = re.sub(r"\\+u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), body)
+                self.assertNotIn(secret, plain)
+                self.assertNotIn(FAKE_GHP, plain)
+                if not name.startswith("a line cut"):
+                    json.loads(body)
+
+    def test_redact_leaves_other_written_out_characters_alone(self):
+        for line in (json_row("caf\u00e9 \x1b[0m done"), json_row("see \\u002d in the table"), "plain \\u0026 text", '  {"a": "\\u0041"}'):
+            with self.subTest(line):
+                self.assertEqual(rotate.redact(line, ["one&two" * 4]), (line, 0))
+
+    def test_redact_bearer_in_any_case_but_only_as_a_word(self):
+        for word in ("bEaReR", "BEARER", "bearer", "\x1b[1mBearer", "x=%0ABearer"):
+            with self.subTest(word=repr(word)):
+                self.assertRedacted(f"{word} {'Z' * 32}", "Z" * 32)
+        for text in ("See torchbearer internationalization-guide.md", "a forbearer Characteristically-long-word"):
+            with self.subTest(text):
+                self.assertEqual(rotate.redact(text, []), (text, 0))
 
     def test_redact_double_json_escaped_env_secret(self):
         # src/tilth/loam/rotate.py: redact() only checks 1-level json.dumps, missing nested JSON tool output
