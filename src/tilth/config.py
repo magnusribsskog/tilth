@@ -144,11 +144,24 @@ def _find():
 SOURCE = _find()
 
 
+def _shape(base: dict, conf: dict, where: str = "") -> None:
+    """A table must be a table, and a path a string: everything else in Tilth counts on it."""
+    for k, v in conf.items():
+        if isinstance(base.get(k), dict):
+            if not isinstance(v, dict):
+                raise ValueError(f"{where}{k} must be a table, written [{where}{k}], not {v!r}")
+            _shape(base[k], v, f"{where}{k}.")
+        elif where == "paths." and not isinstance(v, str):
+            raise ValueError(f"[paths] {k} must be a string, not {v!r}")
+
+
 def _read(source: Path | None) -> dict:
     if not source:
         return {}
     try:
-        return tomllib.loads(source.read_text(encoding="utf-8"))
+        conf = tomllib.loads(source.read_text(encoding="utf-8"))
+        _shape(DEFAULTS, conf)
+        return conf
     except (OSError, ValueError) as err:            # not TOML, or not UTF-8
         why = f"{source} can't be read: {err}. (Each [table] may stand there only once.)"
         if os.environ.get("TILTH_UNINSTALL"):       # taking Tilth out must work whatever the file looks like

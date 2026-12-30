@@ -168,9 +168,9 @@ def planned_hooks(doc: dict) -> tuple[dict, list[str], list[str]]:
     migrate = bool(tc.launcher())    # only a configured launcher rewrites hooks that are there
     for event, matcher, name, timeout, limit, status in HOOKS:
         cmd = hook_command(name)
-        groups = hooks.setdefault(event, [])
-        mine = [h for g in groups for h in g.get("hooks", []) if managed_event(h.get("command", ""), rec) == name]
-        theirs = [h for g in groups for h in g.get("hooks", []) if foreign_event(h.get("command", ""), rec) == name]
+        groups = hooks[event] = hooks.get(event) or []
+        mine = [h for g in groups for h in g.get("hooks") or [] if managed_event(h.get("command", ""), rec) == name]
+        theirs = [h for g in groups for h in g.get("hooks") or [] if foreign_event(h.get("command", ""), rec) == name]
         for h in theirs:
             notes.append(f"{event}: left {h['command']!r} as it is: it calls codex-hook {name} from"
                          " your own command, which init never rewrites")
@@ -312,14 +312,14 @@ def uninstall(apply: bool) -> int:
             print(f"{tc.show(hooks_file)} is not valid JSON: fix it first; nothing changed.", file=sys.stderr)
             return 1
         gone = 0
-        for event, groups in list(doc.get("hooks", {}).items()):
+        for event, groups in list((doc.get("hooks") or {}).items()):
             kept = []
-            for g in groups:
-                for h in g.get("hooks", []):
+            for g in groups or []:
+                for h in (g.get("hooks") or []):
                     if foreign_event(h.get("command", ""), rec):
                         print(f"Note: {event}: left {h['command']!r}: it is your own command")
-                hs = [h for h in g.get("hooks", []) if managed_event(h.get("command", ""), rec) is None]
-                gone += len(g.get("hooks", [])) - len(hs)
+                hs = [h for h in (g.get("hooks") or []) if managed_event(h.get("command", ""), rec) is None]
+                gone += len((g.get("hooks") or [])) - len(hs)
                 if hs:
                     kept.append({**g, "hooks": hs})
             doc["hooks"][event] = kept

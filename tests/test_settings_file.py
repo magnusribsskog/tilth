@@ -70,6 +70,46 @@ class SettingsFile(unittest.TestCase):
                 self.assertIn("tilth.toml", r.stderr)
                 (self.codex / "tilth.toml").unlink()
 
+    def test_uninstall_finishes_when_the_settings_have_the_wrong_shape(self):
+        for text in ("install = false\n", "paths = false\n", 'install = "x"\npaths = 3\n', "[paths]\nstate = 5\n", "[install]\nlauncher = 7\n", "[[paths]]\n"):
+            with self.subTest(text):
+                self.assertEqual(self.tilth("init", "--apply").returncode, 0)
+                conf = self.codex / "tilth.toml"
+                conf.write_text(text)
+                r = self.tilth("uninstall", "--apply")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotIn("codex-hook", (self.codex / "hooks.json").read_text())
+                self.assertNotIn("memory", (self.codex / "rules" / "default.rules").read_text())
+                self.assertFalse((self.codex / "tilth-managed.json").exists())
+                self.assertIn("Left in place", r.stdout)
+                self.assertEqual(conf.read_text(), text)
+                conf.unlink()
+
+    def test_a_table_that_is_not_a_table_is_told_in_a_sentence(self):
+        for text in ("paths = false\n", "install = 1\n", "[paths]\nstate = 5\n"):
+            with self.subTest(text):
+                (self.codex / "tilth.toml").write_text(text)
+                r = self.tilth("doctor")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertIn(text.split()[0].strip("[]"), r.stderr)
+
+    def test_uninstall_finishes_when_the_hooks_are_null(self):
+        for hooks in ('{"hooks": null}', "{}", '{"hooks": {"Stop": null}}', '{"hooks": {"Stop": [{"hooks": null}]}}'):
+            for settings in (None, "[paths]\n[paths]\n"):
+                with self.subTest((hooks, settings)):
+                    self.assertEqual(self.tilth("init", "--apply").returncode, 0)
+                    (self.codex / "hooks.json").write_text(hooks)
+                    if settings:
+                        (self.codex / "tilth.toml").write_text(settings)
+                    r = self.tilth("uninstall", "--apply")
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual((self.codex / "hooks.json").read_text(), hooks)      # nothing of ours in it, so not touched
+                    self.assertNotIn("memory", (self.codex / "rules" / "default.rules").read_text())
+                    self.assertFalse((self.codex / "tilth-managed.json").exists())
+                    (self.codex / "tilth.toml").unlink(missing_ok=True)
+                    (self.codex / "hooks.json").unlink()
+
     def test_hooks_that_are_null_are_no_hooks(self):
         (self.codex / "hooks.json").write_text('{"hooks": null}')
         r = self.tilth("init", "--apply")
