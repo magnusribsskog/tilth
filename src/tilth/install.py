@@ -67,6 +67,7 @@ enabled = false           # true: a model condenses old exchanges (needs [models
 
 [paths]
 # key_file = "~/.env"     # must be chmod 600
+# entry = ""              # a page the agent reads at every start
 '''
 
 
@@ -159,7 +160,9 @@ def _backup_and_write(path: Path, text: str, stamp: str) -> None:
 
 def planned_hooks(doc: dict) -> tuple[dict, list[str], list[str]]:
     doc = json.loads(json.dumps(doc))                       # a copy
-    hooks = doc.setdefault("hooks", {})
+    if doc.get("hooks") is None:                            # {"hooks": null} is a file with no hooks
+        doc["hooks"] = {}
+    hooks = doc["hooks"]
     added, notes = [], []
     rec = recorded()
     migrate = bool(tc.launcher())    # only a configured launcher rewrites hooks that are there

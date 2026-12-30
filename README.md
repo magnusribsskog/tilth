@@ -90,7 +90,7 @@ one. Emacs is there to write the memory file; you never have to open it. On Ubun
 ```sh
 sudo apt install -y --no-install-recommends pipx git bubblewrap emacs-nox
 pipx ensurepath && export PATH="$HOME/.local/bin:$PATH"
-pipx install git+https://github.com/magnusribsskog/tilth@v0.2.0
+pipx install git+https://github.com/magnusribsskog/tilth@v0.2.1
 
 # Ubuntu 24.04 blocks the sandbox Tilth builds new windows in. If it does here, and there is
 # no profile for bwrap already, this allows it, for bwrap only:
@@ -116,15 +116,16 @@ its notes or its memory. Save its page:
 
 ```sh
 mkdir -p ~/.tilth && curl -fsSL -o ~/.tilth/NODE.md \
-  https://raw.githubusercontent.com/magnusribsskog/tilth/v0.2.0/docs/NODE.md
+  https://raw.githubusercontent.com/magnusribsskog/tilth/v0.2.1/docs/NODE.md
 ```
 
-and put this in `~/.codex/tilth.toml`, so that it is read at every start:
+and name it in the settings file that `tilth init` wrote, so that it is read at every start:
 
-```toml
-[paths]
-entry = "~/.tilth/NODE.md"
+```sh
+sed -i 's|^# entry = .*|entry = "~/.tilth/NODE.md"|' ~/.codex/tilth.toml
 ```
+
+(By hand: one line, `entry = "~/.tilth/NODE.md"`, under the `[paths]` that is already there.)
 
 You can also give Codex this page and ask it to install Tilth. A small model is
 enough: GPT-6 Luna did it on a clean Ubuntu 24.04 machine in a couple of minutes.

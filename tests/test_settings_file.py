@@ -1,0 +1,81 @@
+"""The settings file as people really leave it: written by init, added to by the README, and sometimes broken.
+
+A stranger followed the README on 30 December 2026 and got two [paths] tables, which is not TOML. Then
+nothing started, uninstall included."""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+import suite_config  # noqa: F401  (before tilth: the suite never reads this machine's config)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class SettingsFile(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "home"
+        self.codex = self.home / ".codex"
+        self.codex.mkdir(parents=True)
+        self.env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "CODEX_HOME": str(self.codex), "TILTH_OFFLINE": "1",
+                    "PYTHONPATH": os.pathsep.join(filter(None, [os.environ.get("PYTHONPATH"), str(ROOT / "src")]))}
+
+    def tilth(self, *args, stdin=""):
+        return subprocess.run([sys.executable, "-m", "tilth", *args], env=self.env, cwd=self.home, input=stdin,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_what_the_readme_says_to_add_goes_into_the_file_init_wrote(self):
+        self.assertEqual(self.tilth("init", "--apply").returncode, 0)
+        conf = self.codex / "tilth.toml"
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        step = readme[readme.index("Then tell the agent what it has."):readme.index("You can also give Codex this page")]
+        self.assertNotIn("[paths]\nentry", step)                    # a second table of the same name is not TOML
+        command = re.search(r"^sed .*tilth\.toml$", step, re.M)
+        self.assertIsNotNone(command, step)
+        for _ in range(2):                                          # and doing it twice changes nothing more
+            subprocess.run(["sh", "-c", command.group()], env=self.env, check=True)
+            self.assertEqual(tomllib.loads(conf.read_text())["paths"]["entry"], "~/.tilth/NODE.md")
+        self.assertEqual(self.tilth("config", "get", "paths.entry").stdout.strip(), str(self.home / ".tilth" / "NODE.md"))
+
+    def test_a_broken_file_is_told_in_a_sentence(self):
+        self.assertEqual(self.tilth("init", "--apply").returncode, 0)
+        with (self.codex / "tilth.toml").open("a") as f:
+            f.write('\n[paths]\nentry = "~/.tilth/NODE.md"\n')
+        for args in (["doctor"], ["config", "get", "node.name"], ["init"], ["codex-hook", "stop"]):
+            with self.subTest(args):
+                r = self.tilth(*args, stdin="{}")
+                self.assertEqual(r.returncode == 0, args[0] == "codex-hook")   # a hook tells, and never stops Codex
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertIn("tilth.toml", r.stderr)
+                self.assertIn("paths", r.stderr)
+
+    def test_uninstall_works_whatever_the_file_looks_like(self):
+        self.assertEqual(self.tilth("init", "--apply").returncode, 0)
+        self.assertIn("codex-hook", (self.codex / "hooks.json").read_text())
+        for broken in (b"[paths]\n[paths]\n", b"\xff\xfe not text"):
+            with self.subTest(broken):
+                self.tilth("init", "--apply")
+                (self.codex / "tilth.toml").write_bytes(broken)
+                r = self.tilth("uninstall", "--apply")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotIn("codex-hook", (self.codex / "hooks.json").read_text())
+                self.assertEqual((self.codex / "tilth.toml").read_bytes(), broken)
+                self.assertIn("tilth.toml", r.stderr)
+                (self.codex / "tilth.toml").unlink()
+
+    def test_hooks_that_are_null_are_no_hooks(self):
+        (self.codex / "hooks.json").write_text('{"hooks": null}')
+        r = self.tilth("init", "--apply")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(json.loads((self.codex / "hooks.json").read_text())["hooks"])
+
+
+if __name__ == "__main__":
+    unittest.main()

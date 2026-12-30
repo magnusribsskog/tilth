@@ -15,8 +15,11 @@ the way a person would type them.
 import os
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
+
+from tilth import BadSettings
 
 HOME = Path.home()
 
@@ -139,7 +142,22 @@ def _find():
 
 
 SOURCE = _find()
-CONF = _merge(DEFAULTS, tomllib.loads(SOURCE.read_text()) if SOURCE else {})
+
+
+def _read(source: Path | None) -> dict:
+    if not source:
+        return {}
+    try:
+        return tomllib.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:            # not TOML, or not UTF-8
+        why = f"{source} can't be read: {err}. (Each [table] may stand there only once.)"
+        if os.environ.get("TILTH_UNINSTALL"):       # taking Tilth out must work whatever the file looks like
+            print(f"Note: {why} Going by the defaults.", file=sys.stderr)
+            return {}
+        raise BadSettings(why) from None
+
+
+CONF = _merge(DEFAULTS, _read(SOURCE))
 
 
 def path(key: str) -> Path | None:

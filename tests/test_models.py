@@ -140,7 +140,11 @@ class Errors(Base):
         self.assertEqual(self.kind(FakeRun(exc=subprocess.TimeoutExpired("claude", 180))), "timeout")
 
     def test_openai_failures_are_normalised(self):
-        import httpx, openai
+        import openai
+        try:
+            import httpx
+        except ModuleNotFoundError:             # newer openai brings httpx2 in its place
+            import httpx2 as httpx
         req = httpx.Request("POST", "https://api.openai.com/v1/responses")
         resp = lambda code: httpx.Response(code, request=req)
         for exc, kind in ((openai.APITimeoutError(request=req), "timeout"),

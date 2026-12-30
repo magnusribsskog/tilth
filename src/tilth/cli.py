@@ -122,6 +122,8 @@ def main(argv: list[str] | None = None) -> int:
         print(config.get(rest[1]))
         return 0
     if cmd in ("init", "uninstall") and set(rest) <= {"--apply"}:
+        if cmd == "uninstall":
+            os.environ["TILTH_UNINSTALL"] = "1"
         from tilth import install
         return getattr(install, cmd)("--apply" in rest)
     if cmd == "doctor":
@@ -145,4 +147,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def entry() -> None:
-    sys.exit(main())
+    import tilth
+    try:
+        sys.exit(main())
+    except tilth.BadSettings as err:
+        sys.exit(f"tilth: {err}")
