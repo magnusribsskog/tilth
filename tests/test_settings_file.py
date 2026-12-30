@@ -95,7 +95,7 @@ class SettingsFile(unittest.TestCase):
                 self.assertIn(text.split()[0].strip("[]"), r.stderr)
 
     def test_uninstall_finishes_when_the_hooks_are_null(self):
-        for hooks in ('{"hooks": null}', "{}", '{"hooks": {"Stop": null}}', '{"hooks": {"Stop": [{"hooks": null}]}}'):
+        for hooks in ('{"hooks": null}', "{}", '{"hooks": {"Stop": null}}', '{"hooks": {"Stop": [{"hooks": null}]}}', '{"hooks": {"Stop": [null]}}'):
             for settings in (None, "[paths]\n[paths]\n"):
                 with self.subTest((hooks, settings)):
                     self.assertEqual(self.tilth("init", "--apply").returncode, 0)
@@ -111,10 +111,27 @@ class SettingsFile(unittest.TestCase):
                     (self.codex / "hooks.json").unlink()
 
     def test_hooks_that_are_null_are_no_hooks(self):
-        (self.codex / "hooks.json").write_text('{"hooks": null}')
-        r = self.tilth("init", "--apply")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue(json.loads((self.codex / "hooks.json").read_text())["hooks"])
+        for hooks in ('{"hooks": null}', '{"hooks": {"Stop": null}}', '{"hooks": {"Stop": [null]}}'):
+            with self.subTest(hooks):
+                (self.codex / "hooks.json").write_text(hooks)
+                r = self.tilth("init", "--apply")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("codex-hook stop", json.dumps(json.loads((self.codex / "hooks.json").read_text())["hooks"]["Stop"]))
+
+    def test_every_setting_there_is_may_be_written_as_it_stands_in_the_defaults(self):
+        import ast
+        tree = ast.parse((ROOT / "src/tilth/config.py").read_text())
+        defaults = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and n.targets[0].id == "DEFAULTS")
+
+        def lines(table, where=""):
+            flat = [f"{k} = {json.dumps(v)}" for k, v in table.items() if not isinstance(v, dict) and v is not None]
+            yield from ([f"[{where}]"] if where else []) + flat
+            for k, v in table.items():
+                if isinstance(v, dict):
+                    yield from lines(v, f"{where}.{k}" if where else k)
+        (self.codex / "tilth.toml").write_text("\n".join(lines(defaults)) + "\n")
+        r = self.tilth("config", "get", "paths.secret_files")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
 
 
 if __name__ == "__main__":

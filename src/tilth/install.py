@@ -168,7 +168,7 @@ def planned_hooks(doc: dict) -> tuple[dict, list[str], list[str]]:
     migrate = bool(tc.launcher())    # only a configured launcher rewrites hooks that are there
     for event, matcher, name, timeout, limit, status in HOOKS:
         cmd = hook_command(name)
-        groups = hooks[event] = hooks.get(event) or []
+        groups = hooks[event] = [g for g in hooks.get(event) or [] if g]
         mine = [h for g in groups for h in g.get("hooks") or [] if managed_event(h.get("command", ""), rec) == name]
         theirs = [h for g in groups for h in g.get("hooks") or [] if foreign_event(h.get("command", ""), rec) == name]
         for h in theirs:
@@ -315,6 +315,9 @@ def uninstall(apply: bool) -> int:
         for event, groups in list((doc.get("hooks") or {}).items()):
             kept = []
             for g in groups or []:
+                if not g:                               # null where a group should be: not ours, not in the way
+                    kept.append(g)
+                    continue
                 for h in (g.get("hooks") or []):
                     if foreign_event(h.get("command", ""), rec):
                         print(f"Note: {event}: left {h['command']!r}: it is your own command")

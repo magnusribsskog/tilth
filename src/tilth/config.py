@@ -151,8 +151,10 @@ def _shape(base: dict, conf: dict, where: str = "") -> None:
             if not isinstance(v, dict):
                 raise ValueError(f"{where}{k} must be a table, written [{where}{k}], not {v!r}")
             _shape(base[k], v, f"{where}{k}.")
-        elif where == "paths." and not isinstance(v, str):
-            raise ValueError(f"[paths] {k} must be a string, not {v!r}")
+        elif where == "paths.":
+            many = isinstance(base.get(k), list)            # secret_files is a list of paths
+            if not (isinstance(v, list) and all(isinstance(x, str) for x in v) if many else isinstance(v, str)):
+                raise ValueError(f"[paths] {k} must be a {'list of strings' if many else 'string'}, not {v!r}")
 
 
 def _read(source: Path | None) -> dict:
